@@ -723,7 +723,7 @@ export function buildAntibiogramDateExclusionQuery({
   const hasSpec = colSet.size === 0 || colSet.has('SPEC_DATE');
   const hasData = colSet.size === 0 || colSet.has('DATE_DATA');
   let dateExpr = "''";
-  if (hasSpec && hasData) dateExpr = "COALESCE(SPEC_DATE, DATE_DATA, '')";
+  if (hasSpec && hasData) dateExpr = "COALESCE(NULLIF(TRIM(SPEC_DATE), ''), NULLIF(TRIM(DATE_DATA), ''), '')";
   else if (hasSpec) dateExpr = "COALESCE(SPEC_DATE, '')";
   else if (hasData) dateExpr = "COALESCE(DATE_DATA, '')";
 
@@ -760,7 +760,7 @@ export function buildAntibiogramIsolatesQuery({
   const hasSpec = colSet.size === 0 || colSet.has('SPEC_DATE');
   const hasData = colSet.size === 0 || colSet.has('DATE_DATA');
   let dateExpr = "''";
-  if (hasSpec && hasData) dateExpr = "COALESCE(SPEC_DATE, DATE_DATA, '')";
+  if (hasSpec && hasData) dateExpr = "COALESCE(NULLIF(TRIM(SPEC_DATE), ''), NULLIF(TRIM(DATE_DATA), ''), '')";
   else if (hasSpec) dateExpr = "COALESCE(SPEC_DATE, '')";
   else if (hasData) dateExpr = "COALESCE(DATE_DATA, '')";
 

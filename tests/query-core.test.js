@@ -1,14 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import {
   classifySqlStatement,
   buildIsolatesQuery,
   buildDuplicatesQuery,
   buildChartDataQuery,
+  buildAntibiogramIsolatesQuery,
+  buildAntibiogramDateExclusionQuery,
   buildDeleteDuplicatesQuery,
   buildUpdateFieldQuery,
   buildUpdateRowQuery
 } from '../src/js/db/query-core.js';
+
+test('antibiogram date filtering falls back to DATE_DATA when SPEC_DATE is blank', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE Isolates (SPEC_DATE TEXT, DATE_DATA TEXT, ORGANISM TEXT)`);
+    db.prepare('INSERT INTO Isolates VALUES (?, ?, ?)').run('', '2025-04-15', 'eco');
+
+    const cols = ['SPEC_DATE', 'DATE_DATA', 'ORGANISM'];
+    const query = buildAntibiogramIsolatesQuery({
+      cols,
+      startDate: '2025-04-01',
+      endDate: '2025-04-30'
+    });
+    const rows = db.prepare(query.sql).all(...query.params);
+    assert.equal(rows.length, 1);
+
+    const exclusionQuery = buildAntibiogramDateExclusionQuery({
+      cols,
+      nonDateWhereClause: query.nonDateWhereClause,
+      nonDateParams: query.nonDateParams,
+      startDate: '2025-04-01',
+      endDate: '2025-04-30'
+    });
+    const exclusions = db.prepare(exclusionQuery.sql).get(...exclusionQuery.params);
+    assert.equal(exclusions.excludedUndated, 0);
+    assert.equal(exclusions.excludedOutsideRange, 0);
+  } finally {
+    db.close();
+  }
+});
 
 test('classifySqlStatement strips leading comments and flags multi-statement payloads', () => {
   const c1 = classifySqlStatement('-- header comment\n/* block */ SELECT * FROM Isolates');

@@ -3,10 +3,23 @@ import assert from 'node:assert/strict';
 import {
   TAXON_PARENT_GROUPS,
   interpretAstValue,
+  getAstScore,
   deduplicateFirstIsolates,
   calculateCumulativeAntibiogram,
   calculateAmrTrends
 } from '../src/js/utils/antibiogram-engine.js';
+
+test('getAstScore includes supported MIC suffixes without potency numbers', () => {
+  const labConfig = {
+    speciesBreakpoints: Object.fromEntries(
+      ['AMP_EM', 'AMP_NE', 'AMP_EE'].map((col) => [col, { eco: { s: 0.5, r: 2 } }])
+    )
+  };
+
+  for (const col of ['AMP_EM', 'AMP_NE', 'AMP_EE']) {
+    assert.equal(getAstScore({ ORGANISM: 'eco', [col]: '4' }, 'R', labConfig), 3, col);
+  }
+});
 
 test('TAXON_PARENT_GROUPS maps Providencia stuartii (pst) to Enterobacterales without Pseudomonas overwrite', () => {
   assert.deepEqual(TAXON_PARENT_GROUPS.pst, ['ebc']);

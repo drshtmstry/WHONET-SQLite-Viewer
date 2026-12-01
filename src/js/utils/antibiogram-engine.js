@@ -396,7 +396,7 @@ export function getAstScore(row, bias = 'R', customLabConfig = null) {
   let score = 0;
   const orgCode = (row.ORGANISM || '').trim().toLowerCase();
   for (const [col, val] of Object.entries(row)) {
-    if (/(_ND\d+|_NM|_NE\d+|_ED\d+|_EE\d+)$/.test(col) && !isBlankAstValue(val)) {
+    if (AST_COL_REGEX.test(col) && !isBlankAstValue(val)) {
       const interp = interpretAstValue(orgCode, col, val, customLabConfig);
       if (bias === 'R') {
         if (interp === 'R') score += 3;
