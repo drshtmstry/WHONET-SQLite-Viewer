@@ -49,6 +49,12 @@ import {
   executeConfirm,
   onDataMutated,
 } from "./ui/modal.js";
+import {
+  openBackupModal,
+  closeBackupModal,
+  createSafeBackup,
+  restoreBackupFile,
+} from "./ui/backup-modal.js";
 
 // ── Database & Filesystem ──
 import {
@@ -103,6 +109,8 @@ import {
 } from "./pages/isolates.js";
 import {
   setDupMode,
+  toggleCompositeField,
+  previewBatchDedup,
   sortDuplicates,
   groupRows,
   loadDuplicates,
@@ -172,7 +180,14 @@ import {
   renderSqlResultTable,
   runSQL,
 } from "./pages/sql-workspace.js";
-import { bulkFix, fixCasingAndRefresh } from "./pages/fixes.js";
+import {
+  bulkFix,
+  fixCasingAndRefresh,
+  renderAuditHistory,
+  exportAuditCsv,
+  exportAuditJson,
+  clearAuditLog,
+} from "./pages/fixes.js";
 import {
   initResourceExplorer,
   setResourceExplorerSection,
@@ -412,6 +427,9 @@ export function showPage(name) {
           </div>`;
       }
     }
+  }
+  if (name === "fixes") {
+    renderAuditHistory();
   }
   if (name === "duplicates") {
     if (state.currentDb) loadDuplicates(1);
@@ -691,6 +709,8 @@ Object.assign(window, {
   debouncedLoadIsolates,
   toggleIsolateCol,
   setDupMode,
+  toggleCompositeField,
+  previewBatchDedup,
   sortDuplicates,
   loadDuplicates,
   debouncedLoadDups,
@@ -761,6 +781,14 @@ Object.assign(window, {
   runSQL,
   bulkFix,
   fixCasingAndRefresh,
+  renderAuditHistory,
+  exportAuditCsv,
+  exportAuditJson,
+  clearAuditLog,
+  openBackupModal,
+  closeBackupModal,
+  createSafeBackup,
+  restoreBackupFile,
   initResourceExplorer,
   setResourceExplorerSection,
   applyResourceFilters,

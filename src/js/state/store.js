@@ -37,9 +37,11 @@ export const state = {
   dupsPage: 1,
   dupSortCol: null,
   dupSortDir: 'asc',
-  dupMode: 'spec', // 'spec' | 'patient'
+  dupMode: 'spec', // 'spec' | 'patient' | 'composite'
+  dupCompositeFields: ['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE'],
   monthlyAmrData: null,
   fixHistory: [],
+  auditLog: [],
   confirmAction: null,
   isWasmMode: false,
   wasmDb: null,

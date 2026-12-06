@@ -176,6 +176,10 @@ export async function saveToFileHandle() {
 
     const binaryArray = state.wasmDb.export();
     ensureWasmFunctions();
+    const qc = validateWasmBytesQuickCheck(binaryArray);
+    if (!qc.ok) {
+      throw new Error(`Database integrity check failed (PRAGMA quick_check): ${qc.details.join('; ')}`);
+    }
     const writable = await handle.createWritable();
     await writable.write(binaryArray);
     await writable.close();
@@ -204,10 +208,33 @@ export async function saveToFileHandle() {
   }
 }
 
+export function validateWasmBytesQuickCheck(binaryArray) {
+  if (!state.sqlJsInstance || !binaryArray) return { ok: true, details: ['ok'] };
+  let tempDb = null;
+  try {
+    tempDb = new state.sqlJsInstance.Database(binaryArray);
+    const res = tempDb.exec('PRAGMA quick_check');
+    const val = res?.[0]?.values?.[0]?.[0];
+    const ok = val === 'ok';
+    return { ok, details: [String(val ?? 'unknown')] };
+  } catch (err) {
+    return { ok: false, details: [err.message] };
+  } finally {
+    if (tempDb) {
+      try { tempDb.close(); } catch (_) {}
+    }
+  }
+}
+
 export function exportSqliteDatabase() {
   if (!state.wasmDb) return;
   const binaryArray = state.wasmDb.export();
   ensureWasmFunctions();
+  const qc = validateWasmBytesQuickCheck(binaryArray);
+  if (!qc.ok) {
+    toast(`Export aborted — PRAGMA quick_check failed: ${qc.details.join('; ')}`, 'error');
+    return;
+  }
   const blob = new Blob([binaryArray], { type: 'application/x-sqlite3' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -216,5 +243,5 @@ export function exportSqliteDatabase() {
   a.click();
   URL.revokeObjectURL(url);
   resetModified();
-  toast('Database downloaded successfully', 'success');
+  toast('Database validated (PRAGMA quick_check: ok) & downloaded', 'success');
 }

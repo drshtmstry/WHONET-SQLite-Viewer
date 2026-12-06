@@ -4,6 +4,7 @@ import { escapeHtml } from '../utils/formatters.js';
 import { getOrganismName } from '../utils/organisms.js';
 import { getSpecimenName } from '../utils/specimens.js';
 import { state } from '../state/store.js';
+import { recordAuditEvent } from '../utils/audit-log.js';
 
 export const EDITABLE = [
   'SPEC_NUM', 'PATIENT_ID', 'SPEC_DATE', 'SPEC_TYPE', 'ORGANISM',
@@ -137,6 +138,12 @@ export async function saveEdit(rowIdx, field) {
     toast(data.error, 'error');
     if (el) el.innerHTML = value ? escapeHtml(value) : '<span style="color:var(--text3)">—</span>';
   } else {
+    recordAuditEvent({
+      action: 'update_field',
+      description: `Edited ${field} on #${rowIdx}`,
+      affectedCount: data.changes || 0,
+      records: data.auditRecords || []
+    });
     if (el) {
       el.dataset.raw = value;
       el.innerHTML = value ? escapeHtml(value) : '<span style="color:var(--text3)">—</span>';
@@ -234,6 +241,12 @@ export async function saveEditModal(e) {
     return toast(data.error, 'error');
   }
 
+  recordAuditEvent({
+    action: 'update_row',
+    description: `Edited isolate #${rowIdx}`,
+    affectedCount: data.changes || 0,
+    records: data.auditRecords || []
+  });
   toast(`Isolate #${rowIdx} successfully updated`, 'success');
   closeEditModal();
   notifyDataMutated('full-row');
@@ -258,6 +271,12 @@ export function confirmDeleteRow(rowIdx, specNum) {
       body: JSON.stringify({ row_idx: numericRowIdx })
     });
     if (data.error) return toast(data.error, 'error');
+    recordAuditEvent({
+      action: 'delete_row',
+      description: `Deleted isolate #${numericRowIdx}`,
+      affectedCount: data.changes || 0,
+      records: data.auditRecords || []
+    });
     toast(`Row #${numericRowIdx} deleted`, 'success');
     notifyDataMutated('delete-row');
   };
@@ -281,6 +300,12 @@ export function confirmDeleteDupGroup(specNum) {
       body: JSON.stringify({ spec_num: specNum })
     });
     if (data.error) return toast(data.error, 'error');
+    recordAuditEvent({
+      action: 'deduplicate_group',
+      description: `Keep first record for Specimen # ${specNum}`,
+      affectedCount: data.changes || 0,
+      records: data.deletedRecords || []
+    });
     toast(`Deleted ${data.changes} duplicate(s) for ${specNum}`, 'success');
     notifyDataMutated('delete-duplicates');
   };
@@ -313,6 +338,12 @@ export function confirmDeleteSelectedDups() {
       body: JSON.stringify({ row_indices: rowIndices })
     });
     if (data.error) return toast(data.error, 'error');
+    recordAuditEvent({
+      action: 'delete_rows',
+      description: `Batch deleted ${rowIndices.length} selected isolate(s)`,
+      affectedCount: data.changes || 0,
+      records: data.auditRecords || []
+    });
     toast(`Deleted ${data.changes ?? rowIndices.length} isolate(s)`, 'success');
     notifyDataMutated('delete-rows');
   };

@@ -2,8 +2,16 @@ import { state } from "../state/store.js";
 import { api } from "../api/client.js";
 import { toast } from "../ui/toast.js";
 import { renderSortHeader, renderPagination } from "../ui/table.js";
-import { fmtDate, formatAgeSex, debounce, escapeHtml } from "../utils/formatters.js";
+import { fmtDate, formatAgeSex, debounce, escapeHtml, csvCell } from "../utils/formatters.js";
 import { renderOrgBadge } from "../utils/organisms.js";
+import { recordAuditEvent } from "../utils/audit-log.js";
+import { notifyDataMutated } from "../ui/modal.js";
+
+function getCompositeGroupKey(row, fields = state.dupCompositeFields) {
+  return (fields || ["PATIENT_ID", "SPEC_DATE", "ORGANISM", "SPEC_TYPE"])
+    .map((f) => String(row[f] ?? "").trim().toUpperCase())
+    .join(" | ");
+}
 
 export function setDupMode(mode) {
   if (state.dupMode === mode) return;
@@ -14,11 +22,19 @@ export function setDupMode(mode) {
   document
     .getElementById("mode-btn-patient")
     ?.classList.toggle("active", mode === "patient");
+  document
+    .getElementById("mode-btn-composite")
+    ?.classList.toggle("active", mode === "composite");
+
+  const compBar = document.getElementById("dup-composite-bar");
+  if (compBar) compBar.style.display = mode === "composite" ? "flex" : "none";
 
   const searchInput = document.getElementById("dup-search");
   if (searchInput) {
     searchInput.placeholder =
-      mode === "patient"
+      mode === "composite"
+        ? "Search composite clusters (Patient, Organism, Specimen…)…"
+        : mode === "patient"
         ? "Search by Patient ID or Name…"
         : "Search by Specimen # or Name…";
     searchInput.value = "";
@@ -30,9 +46,27 @@ export function setDupMode(mode) {
         ? state.stats.dupPtRows || 0
         : state.stats.dupRows || 0;
     const badge = document.getElementById("dup-badge");
-    if (badge) badge.textContent = activeCount;
+    if (badge && mode !== "composite") badge.textContent = activeCount;
   }
 
+  loadDuplicates(1);
+}
+
+export function toggleCompositeField(field, checked) {
+  const current = Array.isArray(state.dupCompositeFields) ? [...state.dupCompositeFields] : [];
+  if (checked && !current.includes(field)) {
+    current.push(field);
+  } else if (!checked) {
+    if (current.length <= 1) {
+      toast("Select at least one field for the composite rule", "warn");
+      const cb = document.querySelector(`input[data-comp-field="${field}"]`);
+      if (cb) cb.checked = true;
+      return;
+    }
+    const idx = current.indexOf(field);
+    if (idx !== -1) current.splice(idx, 1);
+  }
+  state.dupCompositeFields = current;
   loadDuplicates(1);
 }
 
@@ -49,8 +83,13 @@ export function sortDuplicates(column) {
 export function groupRows(rows, mode = state.dupMode) {
   const groups = {};
   for (const r of rows) {
-    const val = mode === "patient" ? r.PATIENT_ID || "" : r.SPEC_NUM || "";
-    const key = val.trim().toUpperCase() || "(BLANK)";
+    let key;
+    if (mode === "composite") {
+      key = getCompositeGroupKey(r, state.dupCompositeFields) || "(BLANK)";
+    } else {
+      const val = mode === "patient" ? r.PATIENT_ID || "" : r.SPEC_NUM || "";
+      key = val.trim().toUpperCase() || "(BLANK)";
+    }
     if (!groups[key]) groups[key] = [];
     groups[key].push(r);
   }
@@ -85,8 +124,12 @@ export async function loadDuplicates(page = 1) {
     dupBody.innerHTML = '<div class="loading"><div class="spinner"></div>Finding duplicate records…</div>';
   }
 
+  const compQuery = mode === "composite" && Array.isArray(state.dupCompositeFields)
+    ? `&compositeFields=${encodeURIComponent(state.dupCompositeFields.join(","))}`
+    : "";
+
   const data = await api(
-    `/api/duplicates?page=${numPage}&pageSize=50&mode=${mode}&search=${search}&sortCol=${sortCol}&sortDir=${sortDir}`,
+    `/api/duplicates?page=${numPage}&pageSize=50&mode=${mode}${compQuery}&search=${search}&sortCol=${sortCol}&sortDir=${sortDir}`,
   );
   if (datasetVersion !== state.datasetVersion || databaseName !== state.currentDb) return;
   if (data.error) return toast(data.error, "error");
@@ -95,10 +138,16 @@ export async function loadDuplicates(page = 1) {
     casingBanner.style.display = (data.hasMixedCaseSpecNum && state.currentDb) ? "flex" : "none";
   }
 
-  const modeLabel = mode === "patient" ? "Patient ID" : "Specimen ID";
+  const modeLabel = mode === "composite"
+    ? `Composite (${(data.compositeFields || state.dupCompositeFields || []).join(" + ")})`
+    : mode === "patient"
+    ? "Patient ID"
+    : "Specimen ID";
   const groupCount = Object.keys(groupRows(data.rows, mode)).length;
   const totalGroups =
-    mode === "patient"
+    mode === "composite"
+      ? groupCount
+      : mode === "patient"
       ? state.stats?.dupPtGroups || groupCount
       : state.stats?.dupGroups || groupCount;
 
@@ -143,7 +192,11 @@ function attachDuplicatesTableListeners(container) {
 }
 
 export function renderDuplicatesTable(rows, mode = state.dupMode) {
-  const modeLabel = mode === "patient" ? "Patient ID" : "Specimen ID";
+  const modeLabel = mode === "composite"
+    ? `Composite (${(state.dupCompositeFields || []).join(" + ")})`
+    : mode === "patient"
+    ? "Patient ID"
+    : "Specimen ID";
   if (!rows || !rows.length) {
     return `<div class="empty"><div class="empty-icon" style="color:var(--green)"><i class="fa-solid fa-circle-check"></i></div><div class="empty-title">No duplicates found by ${modeLabel}!</div></div>`;
   }
@@ -177,9 +230,14 @@ export function renderDuplicatesTable(rows, mode = state.dupMode) {
       <tbody>
         ${rows
           .map((r, idx) => {
-            const keyVal =
-              mode === "patient" ? r.PATIENT_ID || "" : r.SPEC_NUM || "";
-            const groupKey = keyVal.trim().toUpperCase() || "(BLANK)";
+            let groupKey;
+            if (mode === "composite") {
+              groupKey = getCompositeGroupKey(r, state.dupCompositeFields) || "(BLANK)";
+            } else {
+              const keyVal =
+                mode === "patient" ? r.PATIENT_ID || "" : r.SPEC_NUM || "";
+              groupKey = keyVal.trim().toUpperCase() || "(BLANK)";
+            }
             const isNewGroup = idx > 0 && groupKey !== lastGroupKey;
             if (idx === 0 || groupKey !== lastGroupKey) {
               clusterIdx++;
@@ -275,3 +333,119 @@ export function updateDupSelectedState() {
 }
 
 export const debouncedLoadDups = debounce(() => loadDuplicates(1), 350);
+
+export async function previewBatchDedup() {
+  if (!state.currentDb) return toast("Open a database first", "warn");
+  const mode = state.dupMode || "spec";
+  const compositeFields = mode === "composite" ? state.dupCompositeFields : undefined;
+
+  const preview = await api("/api/delete-duplicates", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode, compositeFields, dryRun: true })
+  });
+  if (preview.error) return toast(preview.error, "error");
+  if (!preview.deleteCount) {
+    return toast("No duplicate clusters to remove under the current rule", "info");
+  }
+
+  const ruleLabel = mode === "composite"
+    ? `Composite (${(compositeFields || []).join(" + ")})`
+    : mode === "patient"
+    ? "Patient ID"
+    : "Specimen ID";
+
+  const title = document.getElementById("confirm-title");
+  const body = document.getElementById("confirm-body");
+  const okBtn = document.getElementById("confirm-ok-btn");
+  if (title) title.textContent = "Dry-Run Preview: Batch Deduplication";
+  if (okBtn) okBtn.textContent = `Delete ${preview.deleteCount} Duplicate(s)`;
+
+  const clusterRowsHtml = (preview.clusters || []).slice(0, 50).map((c) => `
+    <tr>
+      <td class="mono" style="font-size:11px">#${c.keepRowIdx}</td>
+      <td class="mono" style="font-size:11px;color:var(--red)">${c.deleteRowIndices.map((n) => `#${n}`).join(", ")}</td>
+      <td style="font-size:11.5px">${escapeHtml(c.patientId || "—")}</td>
+      <td style="font-size:11.5px">${escapeHtml(c.specDate || "—")}</td>
+      <td style="font-size:11.5px">${escapeHtml(c.organism || "—")}</td>
+      <td style="font-size:11.5px">${escapeHtml(c.specType || "—")}</td>
+    </tr>
+  `).join("");
+
+  if (body) {
+    body.innerHTML = `
+      <div style="font-size:13px;margin-bottom:12px">
+        <div><strong>Rule:</strong> ${escapeHtml(ruleLabel)}</div>
+        <div style="display:flex;gap:16px;margin-top:8px;padding:10px 12px;background:var(--bg2);border:1px solid var(--border);border-radius:8px">
+          <div><span style="color:var(--text3);font-size:11px">Clusters</span><div style="font-weight:700;font-size:15px">${preview.clusterCount.toLocaleString()}</div></div>
+          <div><span style="color:var(--text3);font-size:11px">Records Kept</span><div style="font-weight:700;font-size:15px;color:var(--green)">${preview.keepCount.toLocaleString()}</div></div>
+          <div><span style="color:var(--text3);font-size:11px">To Delete</span><div style="font-weight:700;font-size:15px;color:var(--red)">${preview.deleteCount.toLocaleString()}</div></div>
+        </div>
+      </div>
+      <div style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:6px">
+        <table style="width:100%;border-collapse:collapse;font-size:12px">
+          <thead>
+            <tr style="background:var(--bg2);text-align:left">
+              <th style="padding:6px">Keep</th>
+              <th style="padding:6px">Delete</th>
+              <th style="padding:6px">Patient ID</th>
+              <th style="padding:6px">Date</th>
+              <th style="padding:6px">Organism</th>
+              <th style="padding:6px">Spec Type</th>
+            </tr>
+          </thead>
+          <tbody>${clusterRowsHtml}</tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:11.5px;color:var(--text3)">
+        <span>${preview.clusters.length > 50 ? "Showing first 50 clusters." : ""} No database changes have been made yet.</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-export-dedup-dryrun">
+          <i class="fa-solid fa-file-csv"></i> Export Dry-Run CSV
+        </button>
+      </div>
+    `;
+    const exportBtn = document.getElementById("btn-export-dedup-dryrun");
+    if (exportBtn) {
+      exportBtn.onclick = () => {
+        const header = "Keep_ROW_IDX,Delete_ROW_IDXs,Cluster_Size,PATIENT_ID,SPEC_NUM,SPEC_DATE,ORGANISM,SPEC_TYPE";
+        const lines = [header, ...(preview.clusters || []).map((c) => [
+          csvCell(c.keepRowIdx),
+          csvCell(c.deleteRowIndices.join(";")),
+          csvCell(c.clusterSize),
+          csvCell(c.patientId),
+          csvCell(c.specNum),
+          csvCell(c.specDate),
+          csvCell(c.organism),
+          csvCell(c.specType)
+        ].join(","))];
+        const blob = new Blob([lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `dedup_dry_run_${mode}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+      };
+    }
+  }
+
+  state.confirmAction = async () => {
+    const res = await api("/api/delete-duplicates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, compositeFields, dryRun: false })
+    });
+    if (res.error) return toast(res.error, "error");
+    recordAuditEvent({
+      action: "deduplicate",
+      description: `Batch deduplication (${ruleLabel})`,
+      affectedCount: res.changes || 0,
+      records: res.deletedRecords || []
+    });
+    toast(`Deleted ${res.changes} duplicate isolate(s) (${ruleLabel})`, "success");
+    notifyDataMutated("delete-duplicates");
+  };
+
+  const confirmModal = document.getElementById("confirm-modal");
+  if (confirmModal) confirmModal.classList.add("open");
+}

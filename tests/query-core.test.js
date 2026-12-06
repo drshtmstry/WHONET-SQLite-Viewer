@@ -9,6 +9,9 @@ import {
   buildAntibiogramIsolatesQuery,
   buildAntibiogramDateExclusionQuery,
   buildDeleteDuplicatesQuery,
+  buildDeduplicatePreviewQuery,
+  resolveCompositeFields,
+  DEFAULT_COMPOSITE_DUP_FIELDS,
   buildUpdateFieldQuery,
   buildUpdateRowQuery
 } from '../src/js/db/query-core.js';
@@ -135,4 +138,89 @@ test('buildIsolatesQuery and buildDuplicatesQuery enforce safe sort columns and 
   });
   assert.ok(dupQ.mixedCaseSql);
   assert.match(dupQ.rowsSql, /NATURAL_KEY\(SPEC_NUM\) DESC/);
+});
+
+test('composite deduplication groups by configured fields and preserves repeat cultures', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const naturalKeyFn = (str) =>
+      str == null ? '' : String(str).toLowerCase().replace(/\d+/g, (m) => m.padStart(12, '0'));
+    db.function('NATURAL_KEY', { deterministic: true, varargs: true }, naturalKeyFn);
+
+    db.exec(`
+      CREATE TABLE Isolates (
+        ROW_IDX INTEGER PRIMARY KEY,
+        PATIENT_ID TEXT,
+        SPEC_DATE TEXT,
+        ORGANISM TEXT,
+        SPEC_TYPE TEXT,
+        SPEC_NUM TEXT
+      )
+    `);
+    const ins = db.prepare('INSERT INTO Isolates VALUES (?, ?, ?, ?, ?, ?)');
+    ins.run(1, 'P001', '2025-05-01', 'eco', 'ur', 'S1');
+    ins.run(2, 'p001', '2025-05-01', 'ECO', 'UR', 'S2');
+    ins.run(3, 'P001', '2025-05-10', 'eco', 'ur', 'S3');
+    ins.run(4, 'P001', '2025-05-01', 'sau', 'ur', 'S4');
+
+    const cols = ['ROW_IDX', 'PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE', 'SPEC_NUM'];
+    const resolved = resolveCompositeFields(['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE', 'BAD_COL; DROP'], cols);
+    assert.deepEqual(resolved, ['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE']);
+
+    const dupQ = buildDuplicatesQuery({ cols, mode: 'composite', compositeFields: resolved });
+    const dupRows = db.prepare(dupQ.rowsSql).all(...dupQ.params);
+    assert.equal(dupRows.length, 2);
+    assert.deepEqual(dupRows.map((r) => r.ROW_IDX), [1, 2]);
+
+    const prevQ = buildDeduplicatePreviewQuery({ cols, mode: 'composite', compositeFields: resolved });
+    const toDelete = db.prepare(prevQ.toDeleteSql).all(...prevQ.params);
+    assert.equal(toDelete.length, 1);
+    assert.equal(toDelete[0].ROW_IDX, 2);
+    assert.equal(toDelete[0].keep_row_idx, 1);
+
+    const delQ = buildDeleteDuplicatesQuery({ cols, mode: 'composite', compositeFields: resolved });
+    const delRes = db.prepare(delQ.sql).run(...delQ.params);
+    assert.equal(delRes.changes, 1);
+
+    const remaining = db.prepare('SELECT ROW_IDX FROM Isolates ORDER BY ROW_IDX').all().map((r) => r.ROW_IDX);
+    assert.deepEqual(remaining, [1, 3, 4]);
+  } finally {
+    db.close();
+  }
+});
+
+test('resolveCompositeFields and composite deduplication queries whitelist columns and preserve distinct isolates', () => {
+  const cols = ['ROW_IDX', 'PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE', 'SPEC_NUM'];
+  const resolved = resolveCompositeFields(['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'BAD_COL; DROP'], cols);
+  assert.deepEqual(resolved, ['PATIENT_ID', 'SPEC_DATE', 'ORGANISM']);
+
+  const defaults = resolveCompositeFields([], cols);
+  assert.deepEqual(defaults, DEFAULT_COMPOSITE_DUP_FIELDS);
+
+  const dupQ = buildDuplicatesQuery({
+    cols,
+    mode: 'composite',
+    compositeFields: ['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE'],
+    search: 'eco'
+  });
+  assert.equal(dupQ.mode, 'composite');
+  assert.deepEqual(dupQ.compositeFields, ['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE']);
+  assert.match(dupQ.rowsSql, /char\(31\)/);
+
+  const delQ = buildDeleteDuplicatesQuery({
+    cols,
+    mode: 'composite',
+    compositeFields: ['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE']
+  });
+  assert.equal(delQ.noop, undefined);
+  assert.match(delQ.sql, /DELETE FROM Isolates/);
+  assert.match(delQ.sql, /GROUP BY/);
+
+  const prevQ = buildDeduplicatePreviewQuery({
+    cols,
+    mode: 'composite',
+    compositeFields: ['PATIENT_ID', 'SPEC_DATE', 'ORGANISM', 'SPEC_TYPE']
+  });
+  assert.equal(prevQ.noop, false);
+  assert.match(prevQ.toDeleteSql, /KeepRows/);
 });

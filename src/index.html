@@ -145,6 +145,15 @@
         </div>
 
         <button
+          class="btn btn-sm btn-ghost"
+          id="btn-backup-modal"
+          onclick="openBackupModal()"
+          title="Database-safe online backup &amp; PRAGMA quick_check restore"
+        >
+          <i class="fa-solid fa-shield-halved"></i> Backup / Restore
+        </button>
+
+        <button
           class="btn btn-sm btn-success"
           id="btn-save-file"
           onclick="saveToFileHandle()"
@@ -1092,7 +1101,25 @@
                   </svg>
                   By Patient ID
                 </button>
+                <button
+                  class="seg-btn"
+                  id="mode-btn-composite"
+                  onclick="setDupMode('composite')"
+                  title="Match duplicates using a configurable composite rule"
+                >
+                  <i class="fa-solid fa-layer-group"></i>
+                  Composite Rule
+                </button>
               </div>
+              <button
+                class="btn btn-primary"
+                id="dup-batch-preview-btn"
+                onclick="previewBatchDedup()"
+                title="Preview duplicate clusters before batch deletion (dry run)"
+              >
+                <i class="fa-solid fa-magnifying-glass-chart"></i>
+                Dry-Run &amp; Deduplicate
+              </button>
               <button
                 class="btn btn-danger"
                 id="dup-delete-selected-btn"
@@ -1120,6 +1147,45 @@
                 Delete Selected (<span id="dup-selected-count">0</span>)
               </button>
             </div>
+          </div>
+
+          <!-- Composite Deduplication Rule Builder Bar -->
+          <div
+            id="dup-composite-bar"
+            style="
+              display: none;
+              flex-wrap: wrap;
+              align-items: center;
+              gap: 12px;
+              padding: 10px 14px;
+              margin-bottom: 14px;
+              background: var(--bg2);
+              border: 1px solid var(--border);
+              border-radius: var(--radius-sm);
+              font-size: 12.5px;
+            "
+          >
+            <span style="font-weight: 600; color: var(--text2)">
+              <i class="fa-solid fa-sliders"></i> Composite Key Fields:
+            </span>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" data-comp-field="PATIENT_ID" checked onchange="toggleCompositeField('PATIENT_ID', this.checked)" /> PATIENT_ID
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" data-comp-field="SPEC_DATE" checked onchange="toggleCompositeField('SPEC_DATE', this.checked)" /> SPEC_DATE
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" data-comp-field="ORGANISM" checked onchange="toggleCompositeField('ORGANISM', this.checked)" /> ORGANISM
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" data-comp-field="SPEC_TYPE" checked onchange="toggleCompositeField('SPEC_TYPE', this.checked)" /> SPEC_TYPE
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" data-comp-field="SPEC_NUM" onchange="toggleCompositeField('SPEC_NUM', this.checked)" /> SPEC_NUM
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+              <input type="checkbox" data-comp-field="WARD" onchange="toggleCompositeField('WARD', this.checked)" /> WARD
+            </label>
           </div>
 
           <!-- Casing fix notice banner -->
@@ -1333,9 +1399,22 @@
           <div class="section-header" style="margin-top: 12px">
             <div>
               <div class="section-title" style="font-size: 16px">
-                <i class="fa-solid fa-clipboard-list"></i> Fix History (This
-                Session)
+                <i class="fa-solid fa-clipboard-list"></i> Fix History &amp; Audit Log
               </div>
+              <div class="section-sub">
+                Tracks affected ROW_IDX values, old/new values, and timestamps for all bulk fixes, deduplication, and manual edits
+              </div>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap">
+              <button type="button" class="btn btn-ghost btn-sm" onclick="exportAuditCsv()">
+                <i class="fa-solid fa-file-csv"></i> Export CSV
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="exportAuditJson()">
+                <i class="fa-solid fa-file-code"></i> Export JSON
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="clearAuditLog()">
+                <i class="fa-solid fa-trash"></i> Clear
+              </button>
             </div>
           </div>
           <div
@@ -3446,7 +3525,7 @@
       aria-modal="true"
       aria-labelledby="confirm-title"
     >
-      <div class="modal" style="max-width: 480px">
+      <div class="modal" style="max-width: 680px">
         <div class="modal-header">
           <div class="modal-title" id="confirm-title">Confirm Action</div>
           <button
@@ -3479,6 +3558,55 @@
               Confirm
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Database Backup & Integrity Modal -->
+    <div
+      class="modal-overlay"
+      id="backup-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="backup-modal-title"
+    >
+      <div class="modal" style="max-width: 640px">
+        <div class="modal-header">
+          <div class="modal-title" id="backup-modal-title">
+            <i class="fa-solid fa-shield-halved"></i> Database Backup &amp; Integrity Check
+          </div>
+          <button
+            type="button"
+            class="modal-close"
+            onclick="closeBackupModal()"
+            aria-label="Close backup dialog"
+          >
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+        <div class="modal-body">
+          <div
+            id="backup-mode-note"
+            style="
+              padding: 10px 12px;
+              background: var(--bg2);
+              border: 1px solid var(--border);
+              border-radius: 8px;
+              font-size: 12.5px;
+              margin-bottom: 14px;
+            "
+          ></div>
+          <div style="display: flex; justify-content: flex-end; margin-bottom: 14px">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              id="btn-create-backup"
+              onclick="createSafeBackup()"
+            >
+              <i class="fa-solid fa-shield-halved"></i> Create Validated Backup
+            </button>
+          </div>
+          <div id="backup-list-container"></div>
         </div>
       </div>
     </div>

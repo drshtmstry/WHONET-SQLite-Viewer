@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
-import { DatabaseSync } from "node:sqlite";
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync } from "node:fs";
+import { DatabaseSync, backup } from "node:sqlite";
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve, basename, extname, sep } from "node:path";
 import { tmpdir } from "node:os";
@@ -29,6 +29,7 @@ import {
   buildDuplicatesQuery,
   buildChartDataQuery,
   buildDeleteDuplicatesQuery,
+  buildDeduplicatePreviewQuery,
   buildUpdateFieldQuery,
   buildUpdateRowQuery,
   buildDateProfileQueries,
@@ -358,6 +359,80 @@ function withDb(callback) {
   }
 }
 
+function getBackupDir() {
+  const candidates = [];
+  if (currentDbFullPath) {
+    candidates.push(join(dirname(currentDbFullPath), "backups"));
+  }
+  candidates.push(join(tmpdir(), "whonet-backups"));
+  for (const dir of candidates) {
+    try {
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    } catch (_) {}
+  }
+  return tmpdir();
+}
+
+function validateSqliteReadOnly(filePath) {
+  let roDb = null;
+  try {
+    roDb = new DatabaseSync(filePath, { readOnly: true });
+    const rows = roDb.prepare("PRAGMA quick_check").all();
+    const ok = rows.length === 1 && rows[0]?.quick_check === "ok";
+    return { ok, details: rows.map((r) => r.quick_check) };
+  } catch (err) {
+    return { ok: false, details: [err.message] };
+  } finally {
+    if (roDb) {
+      try {
+        roDb.close();
+      } catch (_) {}
+    }
+  }
+}
+
+async function createSafeBackupFile(sourcePath, prefix = "backup") {
+  const backupDir = getBackupDir();
+  const baseName = basename(sourcePath || "whonet.sqlite").replace(/\.sqlite3?$/i, "");
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const destName = `${baseName}_${prefix}_${stamp}.sqlite`;
+  const destPath = join(backupDir, destName);
+
+  let srcDb = null;
+  try {
+    srcDb = new DatabaseSync(sourcePath);
+    srcDb.exec("PRAGMA busy_timeout = 5000;");
+    const pages = await backup(srcDb, destPath);
+    srcDb.close();
+    srcDb = null;
+
+    const qc = validateSqliteReadOnly(destPath);
+    if (!qc.ok) {
+      try {
+        unlinkSync(destPath);
+      } catch (_) {}
+      throw new Error(`Backup integrity check failed (PRAGMA quick_check): ${qc.details.join("; ")}`);
+    }
+
+    const stats = statSync(destPath);
+    return {
+      filename: destName,
+      path: destPath,
+      sizeBytes: stats.size,
+      pages,
+      quickCheck: "ok",
+      createdAt: new Date().toISOString(),
+    };
+  } finally {
+    if (srcDb) {
+      try {
+        srcDb.close();
+      } catch (_) {}
+    }
+  }
+}
+
 function getAllowedOrigin(req) {
   const origin = req?.headers?.origin;
   if (!origin) return null;
@@ -534,6 +609,117 @@ function handleRequest(req, res) {
 async function handleApi(req, res) {
   const urlObj = new URL(req.url, `http://localhost`);
   const path = urlObj.pathname;
+
+  if (path === "/api/backup" && req.method === "POST") {
+    if (!currentDbFullPath || !existsSync(currentDbFullPath))
+      return sendJson(res, { error: "No database open" }, 400);
+    try {
+      const result = await createSafeBackupFile(currentDbFullPath, "backup");
+      return sendJson(res, { ok: true, ...result });
+    } catch (e) {
+      return sendJson(res, { error: e.message }, 500);
+    }
+  }
+
+  if (path === "/api/backups" && req.method === "GET") {
+    try {
+      const backupDir = getBackupDir();
+      const files = readdirSync(backupDir)
+        .filter((f) => f.toLowerCase().endsWith(".sqlite"))
+        .map((f) => {
+          const full = join(backupDir, f);
+          const st = statSync(full);
+          return {
+            filename: f,
+            sizeBytes: st.size,
+            createdAt: st.mtime.toISOString(),
+          };
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return sendJson(res, { backups: files, directory: backupDir });
+    } catch (e) {
+      return sendJson(res, { error: e.message }, 500);
+    }
+  }
+
+  if (path === "/api/backup/download" && req.method === "GET") {
+    const reqFile = urlObj.searchParams.get("file") || "";
+    const safeName = basename(reqFile);
+    if (!safeName || !safeName.toLowerCase().endsWith(".sqlite")) {
+      return sendJson(res, { error: "Invalid backup filename" }, 400);
+    }
+    const backupPath = join(getBackupDir(), safeName);
+    if (!existsSync(backupPath)) {
+      return sendJson(res, { error: "Backup file not found" }, 404);
+    }
+    const qc = validateSqliteReadOnly(backupPath);
+    if (!qc.ok) {
+      return sendJson(res, { error: `Backup failed PRAGMA quick_check: ${qc.details.join("; ")}` }, 500);
+    }
+    const buf = readFileSync(backupPath);
+    res.writeHead(200, {
+      "Content-Type": "application/x-sqlite3",
+      "Content-Disposition": `attachment; filename="${safeName}"`,
+      "Content-Length": buf.length,
+      ...(res._corsHeaders || {}),
+    });
+    res.end(buf);
+    return;
+  }
+
+  if (path === "/api/restore-backup" && req.method === "POST") {
+    if (!currentDbFullPath)
+      return sendJson(res, { error: "No active database selected to restore into" }, 400);
+    const body = await readBody(req);
+    const { filename } = JSON.parse(body || "{}");
+    const safeName = basename(filename || "");
+    if (!safeName || !safeName.toLowerCase().endsWith(".sqlite")) {
+      return sendJson(res, { error: "Invalid backup filename" }, 400);
+    }
+    const backupPath = join(getBackupDir(), safeName);
+    if (!existsSync(backupPath)) {
+      return sendJson(res, { error: "Backup file not found" }, 404);
+    }
+
+    const preQc = validateSqliteReadOnly(backupPath);
+    if (!preQc.ok) {
+      return sendJson(res, { error: `Backup rejected by PRAGMA quick_check: ${preQc.details.join("; ")}` }, 400);
+    }
+
+    let safetyBackup = null;
+    if (existsSync(currentDbFullPath)) {
+      safetyBackup = await createSafeBackupFile(currentDbFullPath, "pre_restore");
+    }
+
+    let srcBackupDb = null;
+    try {
+      lastSelfWriteTime = Date.now();
+      srcBackupDb = new DatabaseSync(backupPath, { readOnly: true });
+      await backup(srcBackupDb, currentDbFullPath);
+      srcBackupDb.close();
+      srcBackupDb = null;
+
+      const postQc = validateSqliteReadOnly(currentDbFullPath);
+      if (!postQc.ok) {
+        return sendJson(res, { error: `Restored database failed PRAGMA quick_check: ${postQc.details.join("; ")}` }, 500);
+      }
+      normalizedSchemaCache.delete(currentDbFullPath);
+      return sendJson(res, {
+        ok: true,
+        restored: safeName,
+        safetyBackup: safetyBackup?.filename || null,
+        quickCheck: "ok",
+      });
+    } catch (e) {
+      return sendJson(res, { error: `Restore failed: ${e.message}` }, 500);
+    } finally {
+      if (srcBackupDb) {
+        try {
+          srcBackupDb.close();
+        } catch (_) {}
+      }
+    }
+  }
 
   if (path === "/api/schema" && req.method === "GET") {
     if (!currentDbFullPath)
@@ -842,11 +1028,16 @@ async function handleApi(req, res) {
     try {
       withDb((db) => {
         const dupCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
+        const compositeParam = urlObj.searchParams.get("compositeFields") || "";
+        const compositeFields = compositeParam
+          ? compositeParam.split(",").map((s) => s.trim()).filter(Boolean)
+          : undefined;
         const q = buildDuplicatesQuery({
           cols: dupCols,
           page: parseInt(urlObj.searchParams.get("page") || "1", 10),
           pageSize: parseInt(urlObj.searchParams.get("pageSize") || "50", 10),
           mode: urlObj.searchParams.get("mode") || "spec",
+          compositeFields,
           search: urlObj.searchParams.get("search") || "",
           sortCol: urlObj.searchParams.get("sortCol") || "",
           sortDir: urlObj.searchParams.get("sortDir") || "ASC",
@@ -864,6 +1055,7 @@ async function handleApi(req, res) {
           page: q.page,
           pageSize: q.pageSize,
           mode: q.mode,
+          compositeFields: q.compositeFields,
           hasMixedCaseSpecNum,
         });
       });
@@ -1019,77 +1211,116 @@ async function handleApi(req, res) {
     if (!currentDbFullPath)
       return sendJson(res, { error: "No database open" }, 400);
     const body = await readBody(req);
-    const { operation } = JSON.parse(body);
-    let sql = "";
-    let description = "";
+    const { operation, dryRun = false } = JSON.parse(body);
 
-    if (operation === "upper_spec_num") {
-      let hasSpec = false;
-      withDb((db) => {
-        const cols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name.toUpperCase());
-        hasSpec = cols.includes("SPEC_NUM");
-      });
-      if (!hasSpec) {
-        return sendJson(res, { ok: true, description: "SPEC_NUM column not present", changes: 0 });
-      }
-      sql = "UPDATE Isolates SET SPEC_NUM = UPPER(SPEC_NUM) WHERE SPEC_NUM != UPPER(SPEC_NUM)";
-      description = "SPEC_NUM → UPPERCASE";
-    } else if (operation === "trim_all") {
-      // Build the SET clause dynamically: include FULL_NAME only when it is
-      // a plain stored column, not a GENERATED ALWAYS (virtual/stored) column.
-      // PRAGMA table_xinfo exposes hidden=2 (virtual) or hidden=3 (stored generated).
-      withDb((db) => {
-        let trimFields = ["SPEC_NUM", "PATIENT_ID", "WARD", "DEPARTMENT"];
-        const existingCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
-        trimFields = trimFields.filter((f) => existingCols.includes(f));
+    withDb((db) => {
+      const existingCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
+      const upperMap = new Map(existingCols.map((c) => [c.toUpperCase(), c]));
+      const rowIdxCol = upperMap.has("ROW_IDX") ? upperMap.get("ROW_IDX") : "rowid";
+
+      let targetFields = [];
+      let transformFn = null;
+      let whereClause = "";
+      let setClause = "";
+      let description = "";
+
+      if (operation === "upper_spec_num") {
+        if (!upperMap.has("SPEC_NUM")) {
+          return sendJson(res, { ok: true, dryRun: !!dryRun, description: "SPEC_NUM column not present", changes: 0, affectedCount: 0, sampleChanges: [], auditRecords: [] });
+        }
+        const col = upperMap.get("SPEC_NUM");
+        targetFields = [col];
+        transformFn = (v) => String(v).toUpperCase();
+        whereClause = `${col} IS NOT NULL AND ${col} != UPPER(${col})`;
+        setClause = `${col} = UPPER(${col})`;
+        description = "SPEC_NUM → UPPERCASE";
+      } else if (operation === "upper_patient_id") {
+        if (!upperMap.has("PATIENT_ID")) {
+          return sendJson(res, { ok: true, dryRun: !!dryRun, description: "PATIENT_ID column not present", changes: 0, affectedCount: 0, sampleChanges: [], auditRecords: [] });
+        }
+        const col = upperMap.get("PATIENT_ID");
+        targetFields = [col];
+        transformFn = (v) => String(v).toUpperCase();
+        whereClause = `${col} IS NOT NULL AND ${col} != UPPER(${col})`;
+        setClause = `${col} = UPPER(${col})`;
+        description = "PATIENT_ID → UPPERCASE";
+      } else if (operation === "lower_organism") {
+        if (!upperMap.has("ORGANISM")) {
+          return sendJson(res, { ok: true, dryRun: !!dryRun, description: "ORGANISM column not present", changes: 0, affectedCount: 0, sampleChanges: [], auditRecords: [] });
+        }
+        const col = upperMap.get("ORGANISM");
+        targetFields = [col];
+        transformFn = (v) => String(v).toLowerCase();
+        whereClause = `${col} IS NOT NULL AND ${col} != LOWER(${col})`;
+        setClause = `${col} = LOWER(${col})`;
+        description = "ORGANISM → lowercase";
+      } else if (operation === "trim_all") {
+        let trimFields = ["SPEC_NUM", "PATIENT_ID", "WARD", "DEPARTMENT"].filter((f) => upperMap.has(f)).map((f) => upperMap.get(f));
         try {
           const xinfo = db.prepare("PRAGMA table_xinfo(Isolates)").all();
           const fullNameCol = xinfo.find((c) => c.name === "FULL_NAME");
-          // hidden 0/1 = normal column; 2 = virtual generated; 3 = stored generated
           if (fullNameCol && (fullNameCol.hidden === 0 || fullNameCol.hidden === 1)) {
-            trimFields.push("FULL_NAME");
+            trimFields.push(fullNameCol.name);
           }
-        } catch (_) {
-          // Older SQLite without table_xinfo: skip FULL_NAME to be safe
-        }
+        } catch (_) {}
         if (!trimFields.length) {
-          return sendJson(res, { ok: true, description: "No text fields to trim", changes: 0 });
+          return sendJson(res, { ok: true, dryRun: !!dryRun, description: "No text fields to trim", changes: 0, affectedCount: 0, sampleChanges: [], auditRecords: [] });
         }
-        lastSelfWriteTime = Date.now();
-        const setClause = trimFields.map((f) => `${f} = TRIM(${f})`).join(", ");
-        const result = db.prepare(`UPDATE Isolates SET ${setClause}`).run();
-        sendJson(res, { ok: true, description: "Trim whitespace from text fields", changes: result.changes });
-      });
-      return;
-    } else if (operation === "upper_patient_id") {
-      let hasPt = false;
-      withDb((db) => {
-        const cols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name.toUpperCase());
-        hasPt = cols.includes("PATIENT_ID");
-      });
-      if (!hasPt) {
-        return sendJson(res, { ok: true, description: "PATIENT_ID column not present", changes: 0 });
+        targetFields = trimFields;
+        transformFn = (v) => String(v).trim();
+        whereClause = trimFields.map((f) => `(${f} IS NOT NULL AND ${f} != TRIM(${f}))`).join(" OR ");
+        setClause = trimFields.map((f) => `${f} = TRIM(${f})`).join(", ");
+        description = "Trim whitespace from text fields";
+      } else {
+        return sendJson(res, { error: "Unknown operation" }, 400);
       }
-      sql = "UPDATE Isolates SET PATIENT_ID = UPPER(PATIENT_ID) WHERE PATIENT_ID != UPPER(PATIENT_ID)";
-      description = "PATIENT_ID → UPPERCASE";
-    } else if (operation === "lower_organism") {
-      let hasOrg = false;
-      withDb((db) => {
-        const cols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name.toUpperCase());
-        hasOrg = cols.includes("ORGANISM");
-      });
-      if (!hasOrg) {
-        return sendJson(res, { ok: true, description: "ORGANISM column not present", changes: 0 });
+
+      const selectCols = [`${rowIdxCol} AS rowIdx`, ...targetFields].join(", ");
+      const countRow = db.prepare(`SELECT COUNT(*) AS c FROM Isolates WHERE ${whereClause}`).get();
+      const affectedCount = countRow?.c || 0;
+
+      const auditRows = db
+        .prepare(`SELECT ${selectCols} FROM Isolates WHERE ${whereClause} ORDER BY ${rowIdxCol} LIMIT 2000`)
+        .all();
+
+      const diffs = [];
+      for (const r of auditRows) {
+        for (const f of targetFields) {
+          const oldVal = r[f];
+          if (oldVal === null || oldVal === undefined) continue;
+          const newVal = transformFn(oldVal);
+          if (String(oldVal) !== newVal) {
+            diffs.push({
+              rowIdx: r.rowIdx,
+              field: f,
+              oldValue: String(oldVal),
+              newValue: newVal,
+            });
+          }
+        }
       }
-      sql = "UPDATE Isolates SET ORGANISM = LOWER(ORGANISM) WHERE ORGANISM != LOWER(ORGANISM)";
-      description = "ORGANISM → lowercase";
-    } else {
-      return sendJson(res, { error: "Unknown operation" }, 400);
-    }
-    lastSelfWriteTime = Date.now();
-    withDb((db) => {
-      const result = db.prepare(sql).run();
-      sendJson(res, { ok: true, description, changes: result.changes });
+
+      if (dryRun) {
+        return sendJson(res, {
+          ok: true,
+          dryRun: true,
+          operation,
+          description,
+          affectedCount,
+          sampleChanges: diffs.slice(0, 50),
+        });
+      }
+
+      lastSelfWriteTime = Date.now();
+      const result = db.prepare(`UPDATE Isolates SET ${setClause} WHERE ${whereClause}`).run();
+      return sendJson(res, {
+        ok: true,
+        dryRun: false,
+        operation,
+        description,
+        changes: result.changes,
+        auditRecords: diffs,
+      });
     });
     return;
   }
@@ -1142,15 +1373,67 @@ async function handleApi(req, res) {
     if (!currentDbFullPath)
       return sendJson(res, { error: "No database open" }, 400);
     const body = await readBody(req);
-    const { spec_num, patient_id, mode } = JSON.parse(body);
+    const { spec_num, patient_id, mode, compositeFields, dryRun = false } = JSON.parse(body);
 
     withDb((db) => {
       const cols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
-      const q = buildDeleteDuplicatesQuery({ cols, spec_num, patient_id, mode });
-      if (q.noop) return sendJson(res, { ok: true, changes: 0 });
+      const previewQ = buildDeduplicatePreviewQuery({
+        cols,
+        spec_num,
+        patient_id,
+        mode: mode || (patient_id ? "patient" : "spec"),
+        compositeFields,
+      });
+      if (previewQ.noop) {
+        return sendJson(res, dryRun
+          ? { ok: true, dryRun: true, clusterCount: 0, keepCount: 0, deleteCount: 0, clusters: [] }
+          : { ok: true, changes: 0, deletedRecords: [] });
+      }
+
+      const toDeleteRows = db.prepare(previewQ.toDeleteSql).all(...previewQ.params);
+      if (dryRun) {
+        const clusterMap = new Map();
+        for (const r of toDeleteRows) {
+          if (!clusterMap.has(r.cluster_key)) {
+            clusterMap.set(r.cluster_key, {
+              clusterKey: r.cluster_key,
+              keepRowIdx: r.keep_row_idx,
+              clusterSize: r.cluster_size,
+              deleteRowIndices: [],
+              specNum: r.SPEC_NUM || "",
+              patientId: r.PATIENT_ID || "",
+              specDate: r.SPEC_DATE || "",
+              organism: r.ORGANISM || "",
+              specType: r.SPEC_TYPE || "",
+            });
+          }
+          clusterMap.get(r.cluster_key).deleteRowIndices.push(r.ROW_IDX);
+        }
+        const clusters = Array.from(clusterMap.values());
+        return sendJson(res, {
+          ok: true,
+          dryRun: true,
+          mode: mode || "spec",
+          compositeFields: compositeFields || [],
+          clusterCount: clusters.length,
+          keepCount: clusters.length,
+          deleteCount: toDeleteRows.length,
+          clusters: clusters.slice(0, 200),
+          truncated: clusters.length > 200,
+        });
+      }
+
+      const q = buildDeleteDuplicatesQuery({ cols, spec_num, patient_id, mode, compositeFields });
+      if (q.noop) return sendJson(res, { ok: true, changes: 0, deletedRecords: [] });
       lastSelfWriteTime = Date.now();
       const result = db.prepare(q.sql).run(...q.params);
-      sendJson(res, { ok: true, changes: result.changes });
+      const deletedRecords = toDeleteRows.slice(0, 2000).map((r) => ({
+        rowIdx: r.ROW_IDX,
+        field: "ROW (dedup)",
+        oldValue: `${r.PATIENT_ID || ""}|${r.SPEC_NUM || ""}|${r.SPEC_DATE || ""}|${r.ORGANISM || ""}|${r.SPEC_TYPE || ""}`,
+        newValue: `(DELETED; kept #${r.keep_row_idx})`,
+      }));
+      sendJson(res, { ok: true, changes: result.changes, deletedRecords });
     });
     return;
   }
@@ -1166,8 +1449,17 @@ async function handleApi(req, res) {
       return sendJson(res, { error: "Invalid row_idx" }, 400);
     lastSelfWriteTime = Date.now();
     withDb((db) => {
+      const prev = db.prepare("SELECT * FROM Isolates WHERE ROW_IDX = ?").get(numIdx);
       const result = db.prepare("DELETE FROM Isolates WHERE ROW_IDX = ?").run(numIdx);
-      sendJson(res, { ok: true, changes: result.changes });
+      const auditRecords = prev
+        ? [{
+            rowIdx: numIdx,
+            field: "ROW",
+            oldValue: `${prev.PATIENT_ID || ""}|${prev.SPEC_NUM || ""}|${prev.SPEC_DATE || ""}|${prev.ORGANISM || ""}`,
+            newValue: "(DELETED)",
+          }]
+        : [];
+      sendJson(res, { ok: true, changes: result.changes, auditRecords });
     });
     return;
   }
@@ -1179,15 +1471,22 @@ async function handleApi(req, res) {
     const body = await readBody(req);
     const { row_indices } = JSON.parse(body);
     if (!Array.isArray(row_indices) || !row_indices.length)
-      return sendJson(res, { ok: true, changes: 0 });
+      return sendJson(res, { ok: true, changes: 0, auditRecords: [] });
     const numIndices = row_indices.map(n => parseInt(n, 10)).filter(n => !isNaN(n));
     if (!numIndices.length)
-      return sendJson(res, { ok: true, changes: 0 });
+      return sendJson(res, { ok: true, changes: 0, auditRecords: [] });
     lastSelfWriteTime = Date.now();
     withDb((db) => {
       const placeholders = numIndices.map(() => "?").join(",");
+      const prevRows = db.prepare(`SELECT * FROM Isolates WHERE ROW_IDX IN (${placeholders})`).all(...numIndices);
       const result = db.prepare(`DELETE FROM Isolates WHERE ROW_IDX IN (${placeholders})`).run(...numIndices);
-      sendJson(res, { ok: true, changes: result.changes });
+      const auditRecords = prevRows.slice(0, 2000).map((r) => ({
+        rowIdx: r.ROW_IDX,
+        field: "ROW",
+        oldValue: `${r.PATIENT_ID || ""}|${r.SPEC_NUM || ""}|${r.SPEC_DATE || ""}|${r.ORGANISM || ""}`,
+        newValue: "(DELETED)",
+      }));
+      sendJson(res, { ok: true, changes: result.changes, auditRecords });
     });
     return;
   }
@@ -1201,9 +1500,13 @@ async function handleApi(req, res) {
       const tableCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
       const q = buildUpdateFieldQuery({ tableCols, rowIdx: row_idx, field, value });
       if (q.error) return sendJson(res, { error: q.error }, 400);
+      const prev = db.prepare("SELECT * FROM Isolates WHERE ROW_IDX = ?").get(parseRowIdx(row_idx));
       lastSelfWriteTime = Date.now();
       const result = db.prepare(q.sql).run(...q.params);
-      sendJson(res, { ok: true, changes: result.changes });
+      const auditRecords = prev
+        ? [{ rowIdx: parseRowIdx(row_idx), field, oldValue: prev[field] ?? "", newValue: value ?? "" }]
+        : [];
+      sendJson(res, { ok: true, changes: result.changes, auditRecords });
     });
     return;
   }
@@ -1218,10 +1521,20 @@ async function handleApi(req, res) {
       const tableCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
       const q = buildUpdateRowQuery({ tableCols, rowIdx: row_idx, fields });
       if (q.error) return sendJson(res, { error: q.error }, 400);
-      if (q.noop) return sendJson(res, { ok: true, changes: 0 });
+      if (q.noop) return sendJson(res, { ok: true, changes: 0, auditRecords: [] });
+      const numIdx = parseRowIdx(row_idx);
+      const prev = db.prepare("SELECT * FROM Isolates WHERE ROW_IDX = ?").get(numIdx);
       lastSelfWriteTime = Date.now();
       const result = db.prepare(q.sql).run(...q.params);
-      sendJson(res, { ok: true, changes: result.changes });
+      const auditRecords = [];
+      if (prev && fields) {
+        for (const [k, v] of Object.entries(fields)) {
+          if (String(prev[k] ?? "") !== String(v ?? "")) {
+            auditRecords.push({ rowIdx: numIdx, field: k, oldValue: prev[k] ?? "", newValue: v ?? "" });
+          }
+        }
+      }
+      sendJson(res, { ok: true, changes: result.changes, auditRecords });
     });
     return;
   }

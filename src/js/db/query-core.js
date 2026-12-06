@@ -291,6 +291,53 @@ export function buildIsolatesQuery({
   };
 }
 
+export const COMPOSITE_DUP_ALLOWED_COLS = [
+  'PATIENT_ID',
+  'SPEC_DATE',
+  'ORGANISM',
+  'SPEC_TYPE',
+  'SPEC_NUM',
+  'WARD',
+  'SEX',
+  'AGE'
+];
+
+export const DEFAULT_COMPOSITE_DUP_FIELDS = [
+  'PATIENT_ID',
+  'SPEC_DATE',
+  'ORGANISM',
+  'SPEC_TYPE'
+];
+
+/**
+ * Resolves and validates composite deduplication columns against the strict whitelist
+ * and columns actually present in the Isolates table.
+ */
+export function resolveCompositeFields(compositeFields, cols = []) {
+  const upperCols = new Set(cols.map((c) => c.toUpperCase()));
+  const requested = Array.isArray(compositeFields) && compositeFields.length
+    ? compositeFields
+    : DEFAULT_COMPOSITE_DUP_FIELDS;
+  const resolved = [];
+  for (const raw of requested) {
+    const upper = String(raw || '').trim().toUpperCase();
+    if (COMPOSITE_DUP_ALLOWED_COLS.includes(upper) && upperCols.has(upper) && !resolved.includes(upper)) {
+      resolved.push(upper);
+    }
+  }
+  return resolved;
+}
+
+function buildCompositeKeySql(resolvedFields) {
+  const keyExpr = resolvedFields
+    .map((f) => `COALESCE(UPPER(TRIM(${f})), '')`)
+    .join(" || char(31) || ");
+  const notEmptyCond = resolvedFields
+    .map((f) => `(${f} IS NOT NULL AND TRIM(${f}) != '')`)
+    .join(' AND ');
+  return { keyExpr, notEmptyCond };
+}
+
 /**
  * Builds parameterized SQL statements for /api/duplicates (matching server & WASM identically).
  */
@@ -299,6 +346,7 @@ export function buildDuplicatesQuery({
   page = 1,
   pageSize = 50,
   mode = 'spec',
+  compositeFields = DEFAULT_COMPOSITE_DUP_FIELDS,
   search = '',
   sortCol = '',
   sortDir = 'ASC'
@@ -306,7 +354,8 @@ export function buildDuplicatesQuery({
   const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1;
   const safePageSize = Number.isFinite(pageSize) && pageSize >= 1 ? Math.min(Math.floor(pageSize), 500) : 50;
   const offset = (safePage - 1) * safePageSize;
-  const normalizedMode = String(mode || 'spec').toLowerCase() === 'patient' ? 'patient' : 'spec';
+  const rawMode = String(mode || 'spec').toLowerCase();
+  const normalizedMode = rawMode === 'patient' ? 'patient' : rawMode === 'composite' ? 'composite' : 'spec';
 
   const upperCols = cols.map((c) => c.toUpperCase());
   const hasSpecNum = upperCols.includes('SPEC_NUM');
@@ -315,21 +364,43 @@ export function buildDuplicatesQuery({
   const hasRowIdx = upperCols.includes('ROW_IDX');
   const rowIdxExpr = hasRowIdx ? 'ROW_IDX' : 'rowid';
 
-  const groupCol =
-    normalizedMode === 'patient'
-      ? (hasPatientId ? 'UPPER(PATIENT_ID)' : "''")
-      : (hasSpecNum ? 'UPPER(SPEC_NUM)' : "''");
-  const notEmptyCond =
-    normalizedMode === 'patient'
-      ? (hasPatientId ? "PATIENT_ID IS NOT NULL AND PATIENT_ID != ''" : '0')
-      : (hasSpecNum ? "SPEC_NUM IS NOT NULL AND SPEC_NUM != ''" : '0');
+  const resolvedComposite = normalizedMode === 'composite'
+    ? resolveCompositeFields(compositeFields, cols)
+    : [];
+
+  let groupCol;
+  let notEmptyCond;
+  if (normalizedMode === 'composite') {
+    if (resolvedComposite.length > 0) {
+      const comp = buildCompositeKeySql(resolvedComposite);
+      groupCol = comp.keyExpr;
+      notEmptyCond = comp.notEmptyCond;
+    } else {
+      groupCol = "''";
+      notEmptyCond = '0';
+    }
+  } else if (normalizedMode === 'patient') {
+    groupCol = hasPatientId ? 'UPPER(PATIENT_ID)' : "''";
+    notEmptyCond = hasPatientId ? "PATIENT_ID IS NOT NULL AND PATIENT_ID != ''" : '0';
+  } else {
+    groupCol = hasSpecNum ? 'UPPER(SPEC_NUM)' : "''";
+    notEmptyCond = hasSpecNum ? "SPEC_NUM IS NOT NULL AND SPEC_NUM != ''" : '0';
+  }
 
   let searchCond = '';
   const params = [];
   const trimmedSearch = String(search || '').trim();
   if (trimmedSearch) {
     const s = `%${trimmedSearch.toUpperCase()}%`;
-    if (hasFullName) {
+    if (normalizedMode === 'composite') {
+      const searchable = [...resolvedComposite];
+      if (hasFullName && !searchable.includes('FULL_NAME')) searchable.push('FULL_NAME');
+      if (hasSpecNum && !searchable.includes('SPEC_NUM')) searchable.push('SPEC_NUM');
+      if (hasPatientId && !searchable.includes('PATIENT_ID')) searchable.push('PATIENT_ID');
+      const clauses = searchable.map((c) => `UPPER(${c}) LIKE ?`);
+      searchCond = `AND (${clauses.join(' OR ')})`;
+      for (let i = 0; i < clauses.length; i++) params.push(s);
+    } else if (hasFullName) {
       searchCond = `AND (${groupCol} LIKE ? OR UPPER(FULL_NAME) LIKE ?)`;
       params.push(s, s);
     } else {
@@ -447,7 +518,8 @@ export function buildDuplicatesQuery({
     params,
     page: safePage,
     pageSize: safePageSize,
-    mode: normalizedMode
+    mode: normalizedMode,
+    compositeFields: resolvedComposite
   };
 }
 
@@ -542,11 +614,30 @@ export function buildChartDataQuery({
 /**
  * Builds parameterized SQL for /api/delete-duplicates (never interpolating user strings).
  */
-export function buildDeleteDuplicatesQuery({ cols = [], spec_num = '', patient_id = '', mode = '' }) {
+export function buildDeleteDuplicatesQuery({
+  cols = [],
+  spec_num = '',
+  patient_id = '',
+  mode = '',
+  compositeFields = DEFAULT_COMPOSITE_DUP_FIELDS
+}) {
   const upperCols = cols.map((c) => c.toUpperCase());
   const hasSpecNum = upperCols.includes('SPEC_NUM');
   const hasPatientId = upperCols.includes('PATIENT_ID');
   const rowIdxCol = upperCols.includes('ROW_IDX') ? 'ROW_IDX' : 'rowid';
+
+  if (mode === 'composite') {
+    const resolved = resolveCompositeFields(compositeFields, cols);
+    if (!resolved.length) return { noop: true };
+    const { keyExpr, notEmptyCond } = buildCompositeKeySql(resolved);
+    return {
+      sql: `DELETE FROM Isolates WHERE ${notEmptyCond} AND ${rowIdxCol} NOT IN (
+        SELECT MIN(${rowIdxCol}) FROM Isolates WHERE ${notEmptyCond} GROUP BY ${keyExpr}
+      )`,
+      params: [],
+      compositeFields: resolved
+    };
+  }
 
   if (mode === 'patient' || patient_id) {
     if (!hasPatientId) return { noop: true };
@@ -580,6 +671,85 @@ export function buildDeleteDuplicatesQuery({ cols = [], spec_num = '', patient_i
       SELECT MIN(${rowIdxCol}) FROM Isolates WHERE SPEC_NUM IS NOT NULL AND SPEC_NUM != '' GROUP BY UPPER(SPEC_NUM)
     )`,
     params: []
+  };
+}
+
+/**
+ * Builds parameterized SQL to preview duplicate clusters and exact rows that would be deleted
+ * (used for dry-run preview and pre-delete audit log snapshots).
+ */
+export function buildDeduplicatePreviewQuery({
+  cols = [],
+  spec_num = '',
+  patient_id = '',
+  mode = 'spec',
+  compositeFields = DEFAULT_COMPOSITE_DUP_FIELDS
+}) {
+  const upperCols = cols.map((c) => c.toUpperCase());
+  const hasSpecNum = upperCols.includes('SPEC_NUM');
+  const hasPatientId = upperCols.includes('PATIENT_ID');
+  const rowIdxCol = upperCols.includes('ROW_IDX') ? 'ROW_IDX' : 'rowid';
+  const colExpr = (name, fallback = "''") => (cols.includes(name) ? name : `${fallback} AS ${name}`);
+
+  let groupCol;
+  let notEmptyCond;
+  const params = [];
+
+  if (mode === 'composite') {
+    const resolved = resolveCompositeFields(compositeFields, cols);
+    if (!resolved.length) return { noop: true };
+    const comp = buildCompositeKeySql(resolved);
+    groupCol = comp.keyExpr;
+    notEmptyCond = comp.notEmptyCond;
+  } else if (mode === 'patient' || patient_id) {
+    if (!hasPatientId) return { noop: true };
+    groupCol = 'UPPER(PATIENT_ID)';
+    if (patient_id) {
+      notEmptyCond = 'UPPER(PATIENT_ID) = UPPER(?)';
+      params.push(patient_id);
+    } else {
+      notEmptyCond = "PATIENT_ID IS NOT NULL AND PATIENT_ID != ''";
+    }
+  } else {
+    if (!hasSpecNum) return { noop: true };
+    groupCol = 'UPPER(SPEC_NUM)';
+    if (spec_num) {
+      notEmptyCond = 'UPPER(SPEC_NUM) = UPPER(?)';
+      params.push(spec_num);
+    } else {
+      notEmptyCond = "SPEC_NUM IS NOT NULL AND SPEC_NUM != ''";
+    }
+  }
+
+  const toDeleteSql = `
+    WITH KeepRows AS (
+      SELECT ${groupCol} AS gk, MIN(${rowIdxCol}) AS keep_row_idx, COUNT(*) AS cluster_size
+      FROM Isolates
+      WHERE ${notEmptyCond}
+      GROUP BY ${groupCol}
+      HAVING COUNT(*) > 1
+    )
+    SELECT ${rowIdxCol} AS ROW_IDX,
+           ${colExpr('SPEC_NUM')},
+           ${colExpr('PATIENT_ID')},
+           ${colExpr('SPEC_DATE')},
+           ${colExpr('SPEC_TYPE')},
+           ${colExpr('ORGANISM')},
+           ${colExpr('WARD')},
+           ${colExpr('FULL_NAME')},
+           KeepRows.gk AS cluster_key,
+           KeepRows.keep_row_idx,
+           KeepRows.cluster_size
+    FROM Isolates
+    INNER JOIN KeepRows ON ${groupCol} = KeepRows.gk
+    WHERE ${notEmptyCond} AND ${rowIdxCol} != KeepRows.keep_row_idx
+    ORDER BY KeepRows.keep_row_idx, ${rowIdxCol}
+  `;
+
+  return {
+    noop: false,
+    toDeleteSql,
+    params
   };
 }
 
