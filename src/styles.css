@@ -597,12 +597,12 @@ select:focus:not(:focus-visible) {
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border);
-  padding: 6px 28px 6px 0;
+  padding: 6px 18px 6px 0;
   display: flex;
   align-items: center;
   min-height: 68px;
   height: auto;
-  gap: 12px;
+  gap: 10px;
   position: sticky;
   top: 0;
   z-index: 100;
@@ -625,9 +625,10 @@ select:focus:not(:focus-visible) {
 .header-logo {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   text-decoration: none;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .header-logo img {
@@ -673,7 +674,7 @@ select:focus:not(:focus-visible) {
 
 .db-selector {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: center;
   justify-content: flex-end;
   margin-left: auto;
@@ -681,18 +682,29 @@ select:focus:not(:focus-visible) {
   min-width: 0;
 }
 
+.db-selector .btn-sm {
+  padding: 5px 10px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
 /* Modern Status Pill */
 .connection-badge {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: var(--bg3);
   border: 1px solid var(--border);
-  padding: 5px 12px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text2);
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: all var(--transition-fast);
 }
 
@@ -770,8 +782,8 @@ select:focus:not(:focus-visible) {
   background: var(--bg3);
   border: 1px solid var(--border);
   color: var(--text2);
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -780,12 +792,12 @@ select:focus:not(:focus-visible) {
   transition: all var(--transition-fast);
   box-shadow: var(--shadow-sm);
   text-decoration: none;
-  font-size: 16px;
+  font-size: 15px;
   flex-shrink: 0;
 }
 
 .github-link-btn {
-  font-size: 20px;
+  font-size: 18px;
 }
 
 .theme-toggle-btn:hover,
@@ -1334,17 +1346,17 @@ select:focus:not(:focus-visible) {
 .header-file-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .header-file-pill {
-  max-width: 220px;
+  max-width: 175px;
   min-width: 0;
   flex-shrink: 1;
 }
 
 .header-file-pill .current-file-name {
-  max-width: 170px;
+  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1354,12 +1366,12 @@ select:focus:not(:focus-visible) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 14px;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
   border-radius: 9999px;
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--text2);
   background: var(--bg3);
