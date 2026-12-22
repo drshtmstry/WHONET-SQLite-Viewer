@@ -2389,10 +2389,45 @@
                   Longitudinal Resistance Trajectory
                 </div>
                 <div
-                  style="font-size: 11.5px; color: var(--text3)"
-                  id="trend-chart-sub"
+                  style="
+                    display: flex;
+                    align-items: center;
+                    gap: 14px;
+                    flex-wrap: wrap;
+                  "
                 >
-                  Monthly trend line with tested isolate volume
+                  <label
+                    style="
+                      display: inline-flex;
+                      align-items: center;
+                      gap: 6px;
+                      font-size: 11.5px;
+                      color: var(--text2);
+                      cursor: pointer;
+                      user-select: none;
+                      white-space: nowrap;
+                    "
+                    title="Show percentage and raw isolate counts (n/N) on chart points"
+                  >
+                    <input
+                      type="checkbox"
+                      id="trend-show-labels"
+                      onchange="renderAmrTrendChart()"
+                      style="
+                        width: 14px;
+                        height: 14px;
+                        accent-color: var(--accent);
+                        cursor: pointer;
+                      "
+                    />
+                    <span style="font-weight: 500">Show % &amp; counts</span>
+                  </label>
+                  <div
+                    style="font-size: 11.5px; color: var(--text3)"
+                    id="trend-chart-sub"
+                  >
+                    Monthly trend line with tested isolate volume
+                  </div>
                 </div>
               </div>
               <div style="position: relative; width: 100%; height: 360px">
@@ -2781,8 +2816,36 @@
                     gap: 14px;
                     font-size: 11.5px;
                     font-weight: 600;
+                    flex-wrap: wrap;
                   "
                 >
+                  <label
+                    style="
+                      display: inline-flex;
+                      align-items: center;
+                      gap: 6px;
+                      font-size: 11.5px;
+                      color: var(--text2);
+                      cursor: pointer;
+                      user-select: none;
+                      font-weight: 500;
+                      white-space: nowrap;
+                    "
+                    title="Show percentage and raw isolate counts (n/N) on bars"
+                  >
+                    <input
+                      type="checkbox"
+                      id="loc-show-labels"
+                      onchange="renderLocationStratificationChart()"
+                      style="
+                        width: 14px;
+                        height: 14px;
+                        accent-color: var(--accent);
+                        cursor: pointer;
+                      "
+                    />
+                    <span>Show % &amp; counts</span>
+                  </label>
                   <span
                     style="
                       display: flex;
@@ -4666,32 +4729,66 @@
               flex-wrap: wrap;
             "
           >
-            <!-- Hide Untested Checkbox -->
-            <label
+            <!-- Checkboxes: Hide Untested & Show % & Counts -->
+            <div
               style="
                 display: inline-flex;
                 align-items: center;
-                gap: 6px;
-                font-size: 12px;
-                color: var(--text2);
-                cursor: pointer;
-                user-select: none;
+                gap: 14px;
+                flex-wrap: wrap;
               "
             >
-              <input
-                type="checkbox"
-                id="spectrum-hide-untested"
-                checked
-                onchange="renderOrganismSpectrumChart()"
+              <label
                 style="
-                  width: 15px;
-                  height: 15px;
-                  accent-color: var(--accent);
+                  display: inline-flex;
+                  align-items: center;
+                  gap: 6px;
+                  font-size: 12px;
+                  color: var(--text2);
                   cursor: pointer;
+                  user-select: none;
                 "
-              />
-              <span style="font-weight: 500">Hide untested</span>
-            </label>
+              >
+                <input
+                  type="checkbox"
+                  id="spectrum-hide-untested"
+                  checked
+                  onchange="renderOrganismSpectrumChart()"
+                  style="
+                    width: 15px;
+                    height: 15px;
+                    accent-color: var(--accent);
+                    cursor: pointer;
+                  "
+                />
+                <span style="font-weight: 500">Hide untested</span>
+              </label>
+              <label
+                style="
+                  display: inline-flex;
+                  align-items: center;
+                  gap: 6px;
+                  font-size: 12px;
+                  color: var(--text2);
+                  cursor: pointer;
+                  user-select: none;
+                "
+                title="Display percentage and raw isolate counts (n/N) directly on chart bars"
+              >
+                <input
+                  type="checkbox"
+                  id="spectrum-show-labels"
+                  onchange="renderOrganismSpectrumChart()"
+                  style="
+                    width: 15px;
+                    height: 15px;
+                    accent-color: var(--accent);
+                    cursor: pointer;
+                  "
+                />
+                <span style="font-weight: 500">Show % &amp; counts</span>
+              </label>
+            </div>
 
             <!-- Actions: Copy Data, Copy Image & Download PNG -->
             <div

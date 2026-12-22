@@ -1358,11 +1358,18 @@ export function getAntibiogramTsv() {
     const row = [org.orgCode, org.orgName, org.totalCount];
     for (const drug of activeAbxList) {
       const stats = org.drugStats[drug.code];
-      if (!stats) row.push("");
-      else if (stats.isIntrinsic)
-        row.push(currentMetric === "R" ? "100% (R)" : "R");
-      else
-        row.push(currentMetric === "R" ? `${stats.pctR}%` : `${stats.pctS}%`);
+      if (!stats) {
+        row.push("");
+      } else if (stats.isIntrinsic) {
+        const base = currentMetric === "R" ? "100% (R)" : "R";
+        row.push(
+          stats.testedCount > 0 ? `${base} (${stats.rCount}/${stats.testedCount})` : base,
+        );
+      } else if (currentMetric === "R") {
+        row.push(`${stats.pctR}% (${stats.rCount}/${stats.testedCount})`);
+      } else {
+        row.push(`${stats.pctS}% (${stats.sCount}/${stats.testedCount})`);
+      }
     }
     rows.push(row.join("\t"));
   }
@@ -1490,6 +1497,18 @@ export async function copyAntibiogramFormatted() {
           td.style.backgroundColor = "#ffffff";
           td.style.color = text === "—" ? "#94a3b8" : "#1e293b";
         }
+
+        // Ensure raw count sub-label (n/N) has explicit readable color & weight in Excel/Word/Sheets
+        td.querySelectorAll("div").forEach((subDiv) => {
+          subDiv.style.fontSize = "8.5pt";
+          subDiv.style.fontWeight = "normal";
+          subDiv.style.marginTop = "2px";
+          subDiv.style.color =
+            td.style.color === "#b91c1c" ? "#991b1b" : "#475569";
+        });
+        td.querySelectorAll("span").forEach((span) => {
+          span.style.borderColor = "#fca5a5";
+        });
       }
     });
   });
@@ -1578,6 +1597,8 @@ export function renderOrganismSpectrumChart() {
   const sortMode = sortSelect ? sortSelect.value : "class";
   const hideUntested =
     document.getElementById("spectrum-hide-untested")?.checked ?? true;
+  const showLabels =
+    document.getElementById("spectrum-show-labels")?.checked ?? false;
   const metric =
     document.getElementById("spectrum-metric-select")?.value || "S";
   const orientation =
@@ -1976,8 +1997,121 @@ export function renderOrganismSpectrumChart() {
       };
 
   const layoutPadding = isVertical
-    ? { left: 14, right: 20, top: 12, bottom: 16 }
-    : { left: 12, right: 24, top: 10, bottom: 12 };
+    ? { left: 14, right: 20, top: showLabels ? 34 : 12, bottom: 16 }
+    : { left: 12, right: showLabels ? 96 : 24, top: 10, bottom: 12 };
+
+  const spectrumValueLabelsPlugin = {
+    id: "spectrumValueLabels",
+    afterDatasetsDraw(chart) {
+      if (!showLabels) return;
+      const { ctx: c, chartArea } = chart;
+      if (!chartArea) return;
+      c.save();
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+
+      if (metric === "all") {
+        chart.data.datasets.forEach((ds, dsIdx) => {
+          const meta = chart.getDatasetMeta(dsIdx);
+          if (meta.hidden) return;
+          meta.data.forEach((bar, idx) => {
+            const d = items[idx];
+            if (!d || !d.isTested) return;
+            const pct = dsIdx === 0 ? d.pctS : dsIdx === 1 ? d.pctI : d.pctR;
+            const cnt = dsIdx === 0 ? d.sCount : dsIdx === 1 ? d.iCount : d.rCount;
+            if (!pct) return;
+
+            const props = bar.getProps(["x", "y", "base", "width", "height"], true);
+            const segH = Math.abs(props.base - props.y);
+            const segW = Math.abs(props.x - props.base);
+
+            c.fillStyle = "#ffffff";
+            if (isVertical) {
+              if (segH < 14) return;
+              const cy = (props.y + props.base) / 2;
+              if (segH >= 28) {
+                c.font = "700 9.5px 'JetBrains Mono', monospace";
+                c.fillText(`${pct}%`, props.x, cy - 5.5);
+                c.font = "500 8.5px 'JetBrains Mono', monospace";
+                c.fillText(`(${cnt})`, props.x, cy + 5.5);
+              } else {
+                c.font = "700 9px 'JetBrains Mono', monospace";
+                c.fillText(`${pct}%`, props.x, cy);
+              }
+            } else {
+              if (segW < 28) return;
+              const cx = (props.x + props.base) / 2;
+              c.font = "700 9.5px 'JetBrains Mono', monospace";
+              c.fillText(segW >= 58 ? `${pct}% (${cnt})` : `${pct}%`, cx, props.y);
+            }
+          });
+        });
+
+        // Draw total N label at end of each stacked bar
+        const lastMeta = chart.getDatasetMeta(chart.data.datasets.length - 1);
+        c.fillStyle = mutedColor;
+        c.font = "600 9.5px 'JetBrains Mono', monospace";
+        lastMeta.data.forEach((bar, idx) => {
+          const d = items[idx];
+          if (!d || !d.isTested) return;
+          const label = d.isIntrinsic ? `R (N=${d.testedCount})` : `N=${d.testedCount}`;
+          if (isVertical) {
+            c.textAlign = "center";
+            c.textBaseline = "bottom";
+            c.fillText(label, bar.x, Math.max(chartArea.top - 4, bar.y - 4));
+          } else {
+            c.textAlign = "left";
+            c.textBaseline = "middle";
+            c.fillText(label, bar.x + 6, bar.y);
+          }
+        });
+      } else {
+        const meta = chart.getDatasetMeta(0);
+        meta.data.forEach((bar, idx) => {
+          const d = items[idx];
+          if (!d || !d.isTested) return;
+          const pct = metric === "R" ? d.pctR : d.pctS;
+          const cnt = metric === "R" ? d.rCount : d.sCount;
+          const pctText = d.isIntrinsic
+            ? metric === "R"
+              ? "100% R"
+              : "R"
+            : `${pct}%`;
+          const countText =
+            d.testedCount > 0 ? `(${cnt}/${d.testedCount})` : "";
+
+          if (isVertical) {
+            c.textAlign = "center";
+            c.textBaseline = "bottom";
+            const topY = Math.max(chartArea.top - 2, bar.y - 3);
+            if (countText) {
+              c.fillStyle = textColor;
+              c.font = "700 10px 'JetBrains Mono', monospace";
+              c.fillText(pctText, bar.x, topY - 11);
+              c.fillStyle = mutedColor;
+              c.font = "500 9px 'JetBrains Mono', monospace";
+              c.fillText(countText, bar.x, topY);
+            } else {
+              c.fillStyle = textColor;
+              c.font = "700 10px 'JetBrains Mono', monospace";
+              c.fillText(pctText, bar.x, topY);
+            }
+          } else {
+            c.textAlign = "left";
+            c.textBaseline = "middle";
+            const fullText = countText ? `${pctText} ${countText}` : pctText;
+            const drawInside = bar.x > chartArea.right - 72;
+            c.fillStyle = drawInside ? "#ffffff" : textColor;
+            c.textAlign = drawInside ? "right" : "left";
+            c.font = "700 10px 'JetBrains Mono', monospace";
+            c.fillText(fullText, drawInside ? bar.x - 6 : bar.x + 6, bar.y);
+          }
+        });
+      }
+
+      c.restore();
+    },
+  };
 
   spectrumChartInstance = new Chart(ctx, {
     type: "bar",
@@ -1985,6 +2119,7 @@ export function renderOrganismSpectrumChart() {
       labels,
       datasets,
     },
+    plugins: [spectrumValueLabelsPlugin],
     options: {
       indexAxis: isVertical ? "x" : "y",
       responsive: true,
@@ -2184,8 +2319,11 @@ export function copySpectrumChartData() {
       "Class",
       "AWaRe Group",
       "% Susceptible (%S)",
+      "Susceptible (n)",
       "% Intermediate (%I)",
+      "Intermediate (n)",
       "% Resistant (%R)",
+      "Resistant (n)",
       "Tested (N)",
     ];
   }
@@ -2226,8 +2364,11 @@ export function copySpectrumChartData() {
         d.drugClass,
         d.aware || "Other",
         `${d.pctS}%`,
+        d.sCount,
         `${d.pctI}%`,
+        d.iCount,
         `${d.pctR}%`,
+        d.rCount,
         d.testedCount,
       ];
     }
@@ -2526,6 +2667,7 @@ export function renderAmrTrendChart() {
   const labels = [];
   const rateData = [];
   const volumeData = [];
+  const pointStats = [];
   const tableRows = [];
 
   let sumR = 0;
@@ -2586,8 +2728,10 @@ export function renderAmrTrendChart() {
     }
 
     const rate = currentTrendMetric === "R" ? stat.pctR : stat.pctS;
+    const count = currentTrendMetric === "R" ? stat.R || 0 : stat.S || 0;
     rateData.push(rate);
     volumeData.push(stat.total);
+    pointStats.push({ rate, count, total: stat.total || 0 });
 
     sumR += stat.R || 0;
     sumS += stat.S || 0;
@@ -2709,9 +2853,65 @@ export function renderAmrTrendChart() {
     ? "rgba(148, 163, 184, 0.2)"
     : "rgba(100, 116, 139, 0.15)";
 
+  const showTrendLabels =
+    document.getElementById("trend-show-labels")?.checked ?? false;
+
+  const trendValueLabelsPlugin = {
+    id: "trendValueLabels",
+    afterDatasetsDraw(chart) {
+      if (!showTrendLabels) return;
+      const meta = chart.getDatasetMeta(0);
+      if (!meta || meta.hidden) return;
+      const { ctx: c, chartArea } = chart;
+      if (!chartArea) return;
+
+      c.save();
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      const pillBg = isDark
+        ? "rgba(18, 24, 38, 0.85)"
+        : "rgba(255, 255, 255, 0.88)";
+
+      meta.data.forEach((pt, idx) => {
+        const st = pointStats[idx];
+        if (!st || st.rate === null || st.rate === undefined) return;
+        const line1 = `${st.rate}%`;
+        const line2 = `(${st.count}/${st.total})`;
+
+        const placeBelow = pt.y - 30 < chartArea.top;
+        const centerY = placeBelow ? pt.y + 20 : pt.y - 19;
+
+        c.font = "700 9.5px 'JetBrains Mono', monospace";
+        const w1 = c.measureText(line1).width;
+        c.font = "500 8.5px 'JetBrains Mono', monospace";
+        const w2 = c.measureText(line2).width;
+        const boxW = Math.max(w1, w2) + 8;
+        const boxH = 22;
+
+        const clampedX = Math.max(
+          chartArea.left + boxW / 2 + 2,
+          Math.min(chartArea.right - boxW / 2 - 2, pt.x),
+        );
+
+        c.fillStyle = pillBg;
+        c.fillRect(clampedX - boxW / 2, centerY - boxH / 2, boxW, boxH);
+
+        c.fillStyle = textColor;
+        c.font = "700 9.5px 'JetBrains Mono', monospace";
+        c.fillText(line1, clampedX, centerY - 5);
+        c.fillStyle = mutedColor;
+        c.font = "500 8.5px 'JetBrains Mono', monospace";
+        c.fillText(line2, clampedX, centerY + 5.5);
+      });
+
+      c.restore();
+    },
+  };
+
   const ctx = canvas.getContext("2d");
 
   trendChartInstance = new Chart(ctx, {
+    plugins: [trendValueLabelsPlugin],
     data: {
       labels,
       datasets: [
@@ -2938,6 +3138,8 @@ export function renderLocationStratificationChart() {
   if (!org) return;
 
   const hideEmpty = document.getElementById("loc-hide-empty")?.checked ?? true;
+  const showLocLabels =
+    document.getElementById("loc-show-labels")?.checked ?? false;
   const isMetricS = currentLocationMetric === "S";
 
   // 1. KPI Cards
@@ -3122,7 +3324,10 @@ export function renderLocationStratificationChart() {
 
   // Dynamically size chart height so labels don't get truncated
   const canvasWrap = document.getElementById("loc-chart-wrapper");
-  const neededHeight = Math.max(380, drugEntries.length * 30);
+  const neededHeight = Math.max(
+    380,
+    drugEntries.length * (showLocLabels ? 44 : 30),
+  );
   if (canvasWrap) {
     canvasWrap.style.height = `${neededHeight}px`;
   }
@@ -3146,10 +3351,48 @@ export function renderLocationStratificationChart() {
     ? "rgba(18, 24, 38, 0.96)"
     : "rgba(15, 23, 42, 0.95)";
 
+  const locValueLabelsPlugin = {
+    id: "locValueLabels",
+    afterDatasetsDraw(chart) {
+      if (!showLocLabels) return;
+      const { ctx: c, chartArea } = chart;
+      if (!chartArea) return;
+      const setKeys = ["icu", "inpatient", "outpatient"];
+
+      c.save();
+      c.font = "700 9.5px 'JetBrains Mono', monospace";
+      c.textBaseline = "middle";
+
+      setKeys.forEach((setKey, dsIdx) => {
+        const meta = chart.getDatasetMeta(dsIdx);
+        if (!meta || meta.hidden) return;
+        meta.data.forEach((bar, idx) => {
+          const drug = drugEntries[idx];
+          const bucket = drug?.[setKey];
+          if (!bucket || (!bucket.total && !bucket.isIntrinsic)) return;
+          const val = isMetricS ? bucket.pctS : bucket.pctR;
+          if (val === null || val === undefined) return;
+          const cnt = isMetricS ? bucket.S || 0 : bucket.R || 0;
+          const text = bucket.isIntrinsic
+            ? `${isMetricS ? "0% R" : "100% R"}${bucket.total > 0 ? ` (${cnt}/${bucket.total})` : ""}`
+            : `${val}% (${cnt}/${bucket.total})`;
+
+          const drawInside = bar.x > chartArea.right - 84;
+          c.textAlign = drawInside ? "right" : "left";
+          c.fillStyle = drawInside ? "#ffffff" : textColor;
+          c.fillText(text, drawInside ? bar.x - 5 : bar.x + 5, bar.y);
+        });
+      });
+
+      c.restore();
+    },
+  };
+
   const ctx = canvas.getContext("2d");
 
   locationChartInstance = new Chart(ctx, {
     type: "bar",
+    plugins: [locValueLabelsPlugin],
     data: {
       labels,
       datasets: [
@@ -3184,6 +3427,9 @@ export function renderLocationStratificationChart() {
       responsive: true,
       maintainAspectRatio: false,
       animation: { duration: 300 },
+      layout: {
+        padding: { right: showLocLabels ? 72 : 12 },
+      },
       scales: {
         x: {
           min: 0,
