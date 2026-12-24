@@ -7,7 +7,7 @@
 ### Inspect, Deduplicate &amp; Generate Cumulative Antibiograms
 
 <p>A fast, local-first open-source application to inspect, deduplicate, and generate <strong>CLSI M39 Cumulative Antibiograms</strong> from WHONET SQLite databases — featuring <strong>Location-Wise Stratification (ICU / Inpatient / Outpatient)</strong>, <strong>Multi-Parameter Cohort Filtering</strong> (Specimens, Wards, Demographics, Phenotypes), and <strong>Longitudinal AMR Surveillance Trends</strong>.</p>
-<p><a href="https://whonet-sqlite-viewer.vercel.app/"><strong>whonet-sqlite-viewer.vercel.app</strong></a></p>
+<p><a href="https://whonet-sqlite-viewer.vercel.app/"><strong>whonet-sqlite-viewer.vercel.app</strong></a> · <a href="docs/quick-start-guide.html"><strong>Quick Start Guide (Printable SOP)</strong></a></p>
 
 ---
 
