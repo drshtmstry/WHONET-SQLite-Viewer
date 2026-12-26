@@ -819,6 +819,14 @@ Object.assign(window, {
   pageview,
 });
 
+// Prompt before closing/reloading the tab if there are unsaved changes
+window.addEventListener("beforeunload", (e) => {
+  if (state.isModified) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+});
+
 // Auto-run startup: checkNoticeModal runs after init() so mode detection is
 // complete before any modal logic reads state.isWasmMode.
 init().then(() => checkNoticeModal());

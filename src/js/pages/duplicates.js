@@ -6,6 +6,7 @@ import { fmtDate, formatAgeSex, debounce, escapeHtml, csvCell } from "../utils/f
 import { renderOrgBadge } from "../utils/organisms.js";
 import { recordAuditEvent } from "../utils/audit-log.js";
 import { notifyDataMutated } from "../ui/modal.js";
+import { getOriginalBackupNoticeHtml } from "../ui/write-confirm.js";
 
 function getCompositeGroupKey(row, fields = state.dupCompositeFields) {
   return (fields || ["PATIENT_ID", "SPEC_DATE", "ORGANISM", "SPEC_TYPE"])
@@ -403,6 +404,7 @@ export async function previewBatchDedup() {
           <i class="fa-solid fa-file-csv"></i> Export Dry-Run CSV
         </button>
       </div>
+      ${getOriginalBackupNoticeHtml()}
     `;
     const exportBtn = document.getElementById("btn-export-dedup-dryrun");
     if (exportBtn) {
@@ -436,13 +438,15 @@ export async function previewBatchDedup() {
       body: JSON.stringify({ mode, compositeFields, dryRun: false })
     });
     if (res.error) return toast(res.error, "error");
+    if (res.backupFilename) state.sessionBackupCreated = true;
     recordAuditEvent({
       action: "deduplicate",
       description: `Batch deduplication (${ruleLabel})`,
       affectedCount: res.changes || 0,
       records: res.deletedRecords || []
     });
-    toast(`Deleted ${res.changes} duplicate isolate(s) (${ruleLabel})`, "success");
+    const bkpNote = res.backupFilename ? ` (backup: ${res.backupFilename})` : "";
+    toast(`Deleted ${res.changes} duplicate isolate(s) (${ruleLabel})${bkpNote}`, "success");
     notifyDataMutated("delete-duplicates");
   };
 

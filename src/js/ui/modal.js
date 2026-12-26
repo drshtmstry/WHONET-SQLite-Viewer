@@ -5,6 +5,11 @@ import { getOrganismName } from '../utils/organisms.js';
 import { getSpecimenName } from '../utils/specimens.js';
 import { state } from '../state/store.js';
 import { recordAuditEvent } from '../utils/audit-log.js';
+import {
+  confirmSqliteWrite,
+  getOriginalBackupNoticeHtml,
+  resolvePendingWriteConfirm
+} from './write-confirm.js';
 
 export const EDITABLE = [
   'SPEC_NUM', 'PATIENT_ID', 'SPEC_DATE', 'SPEC_TYPE', 'ORGANISM',
@@ -126,18 +131,37 @@ export function startEdit(rowIdx, field) {
 
 export async function saveEdit(rowIdx, field) {
   const inp = document.getElementById(`fi-${rowIdx}-${field}`);
-  if (!inp) return;
+  if (!inp || inp.dataset.pendingConfirm === '1') return;
+  inp.dataset.pendingConfirm = '1';
   const value = inp.value;
+  const el = document.getElementById(`fv-${rowIdx}-${field}`);
+  const original = el?.dataset.raw !== undefined ? el.dataset.raw : '';
+
+  if (value === original) {
+    if (el) el.innerHTML = original ? escapeHtml(original) : '<span style="color:var(--text3)">—</span>';
+    return;
+  }
+
+  const confirmed = await confirmSqliteWrite({
+    title: 'Confirm Field Edit',
+    description: `Update <strong>${escapeHtml(field)}</strong> on isolate <strong>#${rowIdx}</strong> from <code>${escapeHtml(original || '—')}</code> to <code>${escapeHtml(value || '—')}</code>?`,
+    confirmLabel: 'Save Change'
+  });
+  if (!confirmed) {
+    if (el) el.innerHTML = original ? escapeHtml(original) : '<span style="color:var(--text3)">—</span>';
+    return;
+  }
+
   const data = await api('/api/update-field', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ row_idx: rowIdx, field, value })
   });
-  const el = document.getElementById(`fv-${rowIdx}-${field}`);
   if (data.error) {
     toast(data.error, 'error');
-    if (el) el.innerHTML = value ? escapeHtml(value) : '<span style="color:var(--text3)">—</span>';
+    if (el) el.innerHTML = original ? escapeHtml(original) : '<span style="color:var(--text3)">—</span>';
   } else {
+    if (data.backupFilename) state.sessionBackupCreated = true;
     recordAuditEvent({
       action: 'update_field',
       description: `Edited ${field} on #${rowIdx}`,
@@ -148,7 +172,8 @@ export async function saveEdit(rowIdx, field) {
       el.dataset.raw = value;
       el.innerHTML = value ? escapeHtml(value) : '<span style="color:var(--text3)">—</span>';
     }
-    toast(`${field} updated`, 'success');
+    const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+    toast(`${field} updated${bkpNote}`, 'success');
     notifyDataMutated('single-field');
   }
 }
@@ -207,6 +232,13 @@ export async function saveEditModal(e) {
   const rowIdx = rowIdxEl && rowIdxEl.value !== '' ? parseInt(rowIdxEl.value, 10) : NaN;
   if (isNaN(rowIdx)) return;
 
+  const confirmed = await confirmSqliteWrite({
+    title: `Confirm Update Isolate #${rowIdx}`,
+    description: `Save edits to isolate <strong>#${rowIdx}</strong>?`,
+    confirmLabel: 'Save Changes'
+  });
+  if (!confirmed) return;
+
   const saveBtn = document.getElementById('edit-save-btn');
   if (saveBtn) saveBtn.disabled = true;
 
@@ -241,13 +273,15 @@ export async function saveEditModal(e) {
     return toast(data.error, 'error');
   }
 
+  if (data.backupFilename) state.sessionBackupCreated = true;
   recordAuditEvent({
     action: 'update_row',
     description: `Edited isolate #${rowIdx}`,
     affectedCount: data.changes || 0,
     records: data.auditRecords || []
   });
-  toast(`Isolate #${rowIdx} successfully updated`, 'success');
+  const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+  toast(`Isolate #${rowIdx} successfully updated${bkpNote}`, 'success');
   closeEditModal();
   notifyDataMutated('full-row');
 }
@@ -262,6 +296,7 @@ export function confirmDeleteRow(rowIdx, specNum) {
   if (body) {
     body.innerHTML = `
       <div class="confirm-danger"><i class="fa-solid fa-triangle-exclamation"></i> This will permanently delete isolate <strong>#${numericRowIdx}</strong> (Specimen: <strong>${displaySpec}</strong>).<br><br>This action cannot be undone.</div>
+      ${getOriginalBackupNoticeHtml()}
     `;
   }
   state.confirmAction = async () => {
@@ -271,13 +306,15 @@ export function confirmDeleteRow(rowIdx, specNum) {
       body: JSON.stringify({ row_idx: numericRowIdx })
     });
     if (data.error) return toast(data.error, 'error');
+    if (data.backupFilename) state.sessionBackupCreated = true;
     recordAuditEvent({
       action: 'delete_row',
       description: `Deleted isolate #${numericRowIdx}`,
       affectedCount: data.changes || 0,
       records: data.auditRecords || []
     });
-    toast(`Row #${numericRowIdx} deleted`, 'success');
+    const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+    toast(`Row #${numericRowIdx} deleted${bkpNote}`, 'success');
     notifyDataMutated('delete-row');
   };
   const confirmModal = document.getElementById('confirm-modal');
@@ -291,6 +328,7 @@ export function confirmDeleteDupGroup(specNum) {
   if (body) {
     body.innerHTML = `
       <div class="confirm-danger"><i class="fa-solid fa-triangle-exclamation"></i> This will delete all <strong>duplicate records</strong> for Specimen # <strong>${escapeHtml(specNum)}</strong>, keeping only the first (lowest ROW_IDX).<br><br>This action cannot be undone.</div>
+      ${getOriginalBackupNoticeHtml()}
     `;
   }
   state.confirmAction = async () => {
@@ -300,13 +338,15 @@ export function confirmDeleteDupGroup(specNum) {
       body: JSON.stringify({ spec_num: specNum })
     });
     if (data.error) return toast(data.error, 'error');
+    if (data.backupFilename) state.sessionBackupCreated = true;
     recordAuditEvent({
       action: 'deduplicate_group',
       description: `Keep first record for Specimen # ${specNum}`,
       affectedCount: data.changes || 0,
       records: data.deletedRecords || []
     });
-    toast(`Deleted ${data.changes} duplicate(s) for ${specNum}`, 'success');
+    const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+    toast(`Deleted ${data.changes} duplicate(s) for ${specNum}${bkpNote}`, 'success');
     notifyDataMutated('delete-duplicates');
   };
   const confirmModal = document.getElementById('confirm-modal');
@@ -329,6 +369,7 @@ export function confirmDeleteSelectedDups() {
         <i class="fa-solid fa-triangle-exclamation"></i> This will permanently delete <strong>${rowIndices.length}</strong> selected isolate(s) from the database.<br><br>
         This action cannot be undone. Are you sure you want to proceed?
       </div>
+      ${getOriginalBackupNoticeHtml()}
     `;
   }
   state.confirmAction = async () => {
@@ -338,13 +379,15 @@ export function confirmDeleteSelectedDups() {
       body: JSON.stringify({ row_indices: rowIndices })
     });
     if (data.error) return toast(data.error, 'error');
+    if (data.backupFilename) state.sessionBackupCreated = true;
     recordAuditEvent({
       action: 'delete_rows',
       description: `Batch deleted ${rowIndices.length} selected isolate(s)`,
       affectedCount: data.changes || 0,
       records: data.auditRecords || []
     });
-    toast(`Deleted ${data.changes ?? rowIndices.length} isolate(s)`, 'success');
+    const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+    toast(`Deleted ${data.changes ?? rowIndices.length} isolate(s)${bkpNote}`, 'success');
     notifyDataMutated('delete-rows');
   };
   const confirmModal = document.getElementById('confirm-modal');
@@ -355,13 +398,14 @@ export function closeConfirm() {
   const confirmModal = document.getElementById('confirm-modal');
   if (confirmModal) confirmModal.classList.remove('open');
   state.confirmAction = null;
+  resolvePendingWriteConfirm(false);
 }
 
 export async function executeConfirm() {
   const confirmBtn = document.getElementById('confirm-ok-btn');
   if (confirmBtn) {
     confirmBtn.disabled = true;
-    confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Deleting…';
+    confirmBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Processing…';
   }
   try {
     if (state.confirmAction) await state.confirmAction();

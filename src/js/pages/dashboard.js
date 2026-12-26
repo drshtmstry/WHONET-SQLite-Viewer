@@ -29,12 +29,15 @@ function closeActiveWasmDb() {
   }
   state.wasmDb = null;
   state.activeFileHandle = null;
+  state.originalDbBytes = null;
+  state.sessionBackupCreated = false;
   state._schemaNormalised = false;
   resetModified();
 }
 
 function markDatabaseActivated() {
   state.datasetVersion += 1;
+  state.sessionBackupCreated = false;
 }
 
 function refreshActiveDataPage() {
@@ -727,6 +730,7 @@ export async function handleFileUpload(file, fileHandle = null) {
     state.currentDb = file.name;
     markDatabaseActivated();
     state.activeFileHandle = fileHandle;
+    state.originalDbBytes = uInt8Array.slice();
     state.fileHandles[file.name] = fileHandle || file;
     state._lastFileMtime = file.lastModified || Date.now();
 

@@ -50,6 +50,10 @@ export const state = {
   fileHandles: {}, // filename -> FileSystemFileHandle or File
   activeFileHandle: null,
   isModified: false,
+  /** Set to true after the once-per-session original backup has been created for the active DB */
+  sessionBackupCreated: false,
+  /** Original pre-edit bytes for the currently loaded WASM database */
+  originalDbBytes: null,
   /** Set to true after normaliseSchema() runs so it only executes once per DB load */
   _schemaNormalised: false
 };

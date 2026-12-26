@@ -9,6 +9,7 @@ import {
   exportAuditLogCsv,
   exportAuditLogJson
 } from '../utils/audit-log.js';
+import { confirmSqliteWrite, getOriginalBackupNoticeHtml } from '../ui/write-confirm.js';
 
 export function renderAuditHistory() {
   const histEl = document.getElementById('fix-history');
@@ -97,6 +98,7 @@ export async function bulkFix(op) {
       <div style="font-size:11.5px;color:var(--text3);margin-top:8px">
         No database changes have been made yet. All changes will be recorded in the Audit Log.
       </div>
+      ${getOriginalBackupNoticeHtml()}
     `;
   }
 
@@ -107,6 +109,7 @@ export async function bulkFix(op) {
       body: JSON.stringify({ operation: op, dryRun: false })
     });
     if (data.error) return toast(data.error, 'error');
+    if (data.backupFilename) state.sessionBackupCreated = true;
 
     recordAuditEvent({
       action: `bulk_fix:${op}`,
@@ -115,7 +118,8 @@ export async function bulkFix(op) {
       records: data.auditRecords || []
     });
     renderAuditHistory();
-    toast(`${data.description}: ${data.changes} rows updated`, 'success');
+    const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+    toast(`${data.description}: ${data.changes} rows updated${bkpNote}`, 'success');
 
     if (typeof window.loadStats === 'function') {
       window.loadStats();
@@ -145,12 +149,20 @@ export function clearAuditLog() {
 }
 
 export async function fixCasingAndRefresh() {
+  const confirmed = await confirmSqliteWrite({
+    title: 'Normalize SPEC_NUM Casing',
+    description: 'Convert all mixed-case <code>SPEC_NUM</code> values to <strong>UPPERCASE</strong>?',
+    confirmLabel: 'Apply Fix'
+  });
+  if (!confirmed) return;
+
   const data = await api('/api/bulk-fix', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ operation: 'upper_spec_num', dryRun: false })
   });
   if (data.error) return toast(data.error, 'error');
+  if (data.backupFilename) state.sessionBackupCreated = true;
   if (data.changes === 0) {
     toast('All SPEC_NUMs are already uppercase', 'info');
   } else {
@@ -161,7 +173,8 @@ export async function fixCasingAndRefresh() {
       records: data.auditRecords || []
     });
     renderAuditHistory();
-    toast(`Normalized ${data.changes} SPEC_NUM(s) to UPPERCASE`, 'success');
+    const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+    toast(`Normalized ${data.changes} SPEC_NUM(s) to UPPERCASE${bkpNote}`, 'success');
   }
   const casingBanner = document.getElementById('casing-banner');
   if (casingBanner) {

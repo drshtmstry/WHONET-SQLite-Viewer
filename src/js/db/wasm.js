@@ -4,6 +4,7 @@
 import { state, markModified, resetModified, setRuntimeBadge } from '../state/store.js';
 import { toast } from '../ui/toast.js';
 import { normaliseIsolatesSchema } from './query-core.js';
+import { confirmSqliteWrite } from '../ui/write-confirm.js';
 
 export async function getSqlJs() {
   if (state.sqlJsInstance) return state.sqlJsInstance;
@@ -74,7 +75,6 @@ export function wasmRun(sql, params = []) {
   const changes = state.wasmDb.getRowsModified();
   if (changes > 0) {
     markModified();
-    triggerAutoSave();
   }
   return { changes };
 }
@@ -140,8 +140,65 @@ function triggerAutoSave() {
   }
 }
 
+export function formatCompactTimestamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+export function formatOriginalBackupName(dbName) {
+  const baseName = String(dbName || 'WHONET_DATA.sqlite').replace(/\.sqlite3?$/i, '');
+  const stamp = formatCompactTimestamp();
+  return `${baseName}_original_${stamp}.sqlite`;
+}
+
+async function createOriginalFileBackup(bytes, dbName) {
+  if (!bytes || !bytes.length) return null;
+  const backupName = formatOriginalBackupName(dbName);
+  const qc = validateWasmBytesQuickCheck(bytes);
+  if (!qc.ok) {
+    throw new Error(`Original backup integrity check failed (PRAGMA quick_check): ${qc.details.join('; ')}`);
+  }
+
+  if (state.dirHandle && typeof state.dirHandle.getFileHandle === 'function') {
+    try {
+      let targetDir = state.dirHandle;
+      if (typeof state.dirHandle.getDirectoryHandle === 'function') {
+        try {
+          targetDir = await state.dirHandle.getDirectoryHandle('Data', { create: false });
+        } catch (_) {
+          // Selected folder is already the Data folder itself
+          targetDir = state.dirHandle;
+        }
+      }
+      const bkpHandle = await targetDir.getFileHandle(backupName, { create: true });
+      const writable = await bkpHandle.createWritable();
+      await writable.write(bytes);
+      await writable.close();
+      return { filename: backupName, location: 'same folder' };
+    } catch (err) {
+      console.warn('Could not write backup into same folder, falling back to download:', err.message);
+    }
+  }
+
+  const blob = new Blob([bytes], { type: 'application/x-sqlite3' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = backupName;
+  a.click();
+  URL.revokeObjectURL(url);
+  return { filename: backupName, location: 'download' };
+}
+
 export async function saveToFileHandle() {
   if (!state.wasmDb) return;
+  const confirmed = await confirmSqliteWrite({
+    title: 'Save Changes to SQLite File',
+    description: `This will write your in-browser edits back to <strong>${state.currentDb || 'the selected SQLite file'}</strong>.`,
+    confirmLabel: 'Save to File'
+  });
+  if (!confirmed) return;
+
   const saveBtn = document.getElementById('btn-save-file');
   try {
     let handle = state.activeFileHandle;
@@ -174,6 +231,21 @@ export async function saveToFileHandle() {
       saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving…';
     }
 
+    let backupInfo = null;
+    if (!state.sessionBackupCreated) {
+      let originalBytes = state.originalDbBytes;
+      if (!originalBytes && typeof handle.getFile === 'function') {
+        try {
+          const origFile = await handle.getFile();
+          originalBytes = new Uint8Array(await origFile.arrayBuffer());
+        } catch (_) {}
+      }
+      if (originalBytes) {
+        backupInfo = await createOriginalFileBackup(originalBytes, handle.name || state.currentDb);
+        state.sessionBackupCreated = true;
+      }
+    }
+
     const binaryArray = state.wasmDb.export();
     ensureWasmFunctions();
     const qc = validateWasmBytesQuickCheck(binaryArray);
@@ -186,7 +258,10 @@ export async function saveToFileHandle() {
     await syncLastFileMtime(handle);
 
     resetModified();
-    toast(`Successfully saved changes directly to ${handle.name || state.currentDb}`, 'success');
+    const bkpMsg = backupInfo
+      ? ` (original backed up: ${backupInfo.filename})`
+      : '';
+    toast(`Successfully saved changes directly to ${handle.name || state.currentDb}${bkpMsg}`, 'success');
 
     if (saveBtn) {
       saveBtn.disabled = false;

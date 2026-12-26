@@ -36,8 +36,8 @@ In accordance with WHONET and AMRIE, interpretations are performed dynamically o
 
 ### B. Statistical Thresholds
 - **CLSI $\ge 30$ Isolates Rule**:
-  - Antibiograms should only report species with $\ge 30$ tested isolates to ensure statistical confidence.
-  - For $N < 30$, results should be flagged with an asterisk (`*`) or hidden based on user preference.
+  - Antibiograms should only report species with $\ge 30$ tested isolates to ensure statistical significance.
+  - Species with $N < 30$ are excluded from the antibiogram by default (adjustable or optionally shown via user preference).
 
 ### C. Susceptibility Calculations & Intrinsic Resistance
 - Report **% Susceptible (%S)** only:

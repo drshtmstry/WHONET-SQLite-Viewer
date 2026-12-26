@@ -118,7 +118,7 @@ test('database-safe WAL backup, PRAGMA quick_check restore, bulk-fix dryRun, and
   assert.equal(dlRes.status, 200);
   assert.equal(dlRes.body.subarray(0, 15).toString('latin1'), 'SQLite format 3');
 
-  // Dry-run bulk fix must not mutate DB
+  // Dry-run bulk fix must not mutate DB or create a session backup
   const dryFixRes = await invokeHandler(handleRequest, {
     method: 'POST',
     url: '/api/bulk-fix',
@@ -127,18 +127,29 @@ test('database-safe WAL backup, PRAGMA quick_check restore, bulk-fix dryRun, and
   assert.equal(dryFixRes.status, 200);
   assert.equal(dryFixRes.json().dryRun, true);
   assert.equal(dryFixRes.json().affectedCount, 3);
+  const backupsBeforeWrite = (await invokeHandler(handleRequest, { method: 'GET', url: '/api/backups' })).json().backups;
+  assert.equal(backupsBeforeWrite.filter((b) => b.filename.includes('_original_')).length, 0);
 
-  // Commit bulk fix and verify auditRecords returned
+  // First real write (commit bulk fix) must create a validated <name>_original_<timestamp>.sqlite backup
   const commitFixRes = await invokeHandler(handleRequest, {
     method: 'POST',
     url: '/api/bulk-fix',
     body: { operation: 'upper_spec_num', dryRun: false }
   });
   assert.equal(commitFixRes.status, 200);
-  assert.equal(commitFixRes.json().changes, 3);
-  assert.equal(commitFixRes.json().auditRecords.length, 3);
-  assert.equal(commitFixRes.json().auditRecords[0].oldValue, 's1');
-  assert.equal(commitFixRes.json().auditRecords[0].newValue, 'S1');
+  const commitFixData = commitFixRes.json();
+  assert.equal(commitFixData.changes, 3);
+  assert.equal(commitFixData.auditRecords.length, 3);
+  assert.equal(commitFixData.auditRecords[0].oldValue, 's1');
+  assert.equal(commitFixData.auditRecords[0].newValue, 'S1');
+  assert.ok(commitFixData.backupFilename && /^wal_test_original_\d{8}_\d{6}\.sqlite$/.test(commitFixData.backupFilename));
+  assert.equal(commitFixData.backupQuickCheck, 'ok');
+
+  // Verify the original backup is in the same folder and contains pre-write lowercase SPEC_NUM values
+  const origBkpDb = new DatabaseSync(join(tempData, commitFixData.backupFilename), { readOnly: true });
+  const origRow = origBkpDb.prepare('SELECT SPEC_NUM FROM Isolates WHERE ROW_IDX = 1').get();
+  origBkpDb.close();
+  assert.equal(origRow.SPEC_NUM, 's1');
 
   // Composite dedup dry-run preview
   const dryDedupRes = await invokeHandler(handleRequest, {
@@ -155,7 +166,7 @@ test('database-safe WAL backup, PRAGMA quick_check restore, bulk-fix dryRun, and
   assert.equal(dryDedupRes.json().deleteCount, 1);
   assert.deepEqual(dryDedupRes.json().clusters[0].deleteRowIndices, [2]);
 
-  // Commit composite dedup
+  // Second real write in the same session must NOT create a second _original_ backup
   const commitDedupRes = await invokeHandler(handleRequest, {
     method: 'POST',
     url: '/api/delete-duplicates',
@@ -168,6 +179,9 @@ test('database-safe WAL backup, PRAGMA quick_check restore, bulk-fix dryRun, and
   assert.equal(commitDedupRes.status, 200);
   assert.equal(commitDedupRes.json().changes, 1);
   assert.equal(commitDedupRes.json().deletedRecords.length, 1);
+  assert.equal(commitDedupRes.json().backupFilename, null);
+  const backupsAfterSecondWrite = (await invokeHandler(handleRequest, { method: 'GET', url: '/api/backups' })).json().backups;
+  assert.equal(backupsAfterSecondWrite.filter((b) => b.filename.includes('_original_')).length, 1);
 
   // Restore validated backup and verify row count returns to 3
   const restoreRes = await invokeHandler(handleRequest, {

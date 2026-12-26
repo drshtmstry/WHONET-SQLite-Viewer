@@ -19,7 +19,7 @@
 
 - **Customizable CLSI M39 Cumulative Antibiogram Engine** — Full Clinical and Laboratory Standards Institute (CLSI M39-A4) compliance with interactive configuration:
   - **Interactive Options & Deduplication Parameters**: Comprehensive settings modal to configure isolate deduplication strategies (patient first-isolate per species, first isolate with AST, configurable episode-based window e.g. 30 days, most resistant/susceptible isolate, or all isolates).
-  - **Statistical Cutoff Alert (< 30 isolates)**: Automated flagging of sample sizes under 30 isolates with customizable threshold cutoffs and instant hide/show toggles per CLSI M39 guidelines.
+  - **Statistical Cutoff (< 30 isolates)**: Species with fewer than 30 isolates are excluded from the antibiogram by default — per CLSI M39, only species with **≥ 30 isolates** are statistically significant for reporting — with customizable threshold cutoffs and hide/show toggles.
   - **Location & Specimen Filters**: Real-time filtering by clinical location (All Locations, ICU, Inpatient Non-ICU, Outpatient) and specimen cohorts (All Specimens, Urine only, Blood only, etc.).
   - **Drug Class Grouping & Alphabetical Sorting**: Instant switching between hierarchical grouping by drug classes (Penicillins, Cephalosporins, Carbapenems, Fluoroquinolones, Aminoglycosides, Glycopeptides, Polymyxins, etc. per CLSI Appendix E2) and alphabetical listing (CLSI Appendix E1).
   - **% Susceptible (%S) vs % Resistant (%R) Views**: Toggle between susceptibility rates for empiric therapy guidance and resistance rates for infection control.

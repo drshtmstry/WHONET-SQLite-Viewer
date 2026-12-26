@@ -1,6 +1,8 @@
 import { api } from '../api/client.js';
 import { escapeHtml } from '../utils/formatters.js';
 import { renderSortHeader } from '../ui/table.js';
+import { state } from '../state/store.js';
+import { confirmSqliteWrite, isMutatingSql } from '../ui/write-confirm.js';
 
 export let sqlSchemaCache = {
   tables: ['Isolates'],
@@ -377,6 +379,17 @@ export async function runSQL() {
   const input = document.getElementById('sql-input');
   const sql = input ? input.value.trim() : '';
   if (!sql) return;
+
+  if (isMutatingSql(sql)) {
+    const confirmed = await confirmSqliteWrite({
+      title: 'Confirm SQL Write Query',
+      description: 'You are about to execute a SQL statement that modifies the database:',
+      detailsHtml: `<pre class="mono" style="margin:8px 0 0;padding:8px 10px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;font-size:11.5px;max-height:120px;overflow:auto;white-space:pre-wrap">${escapeHtml(sql)}</pre>`,
+      confirmLabel: 'Execute SQL'
+    });
+    if (!confirmed) return;
+  }
+
   const resultEl = document.getElementById('sql-result');
   const tableEl = document.getElementById('sql-result-table');
   if (resultEl) {
@@ -419,8 +432,10 @@ export async function runSQL() {
       renderSqlResultTable();
     }
   } else {
+    if (data.backupFilename) state.sessionBackupCreated = true;
     resultEl.className = 'sql-result success';
-    resultEl.textContent = `✓ ${data.changes} row${data.changes !== 1 ? 's' : ''} affected`;
+    const bkpNote = data.backupFilename ? ` (backup: ${data.backupFilename})` : '';
+    resultEl.textContent = `✓ ${data.changes} row${data.changes !== 1 ? 's' : ''} affected${bkpNote}`;
     if (typeof window.loadStats === 'function') {
       window.loadStats();
     }

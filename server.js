@@ -278,18 +278,21 @@ function setTargetDb(filename, customPath = null) {
   currentDbFile = filename;
   if (customPath && existsSync(customPath)) {
     currentDbFullPath = customPath;
+    sessionBackedUpDbs.delete(currentDbFullPath);
     watchActiveDb();
     return;
   }
   const defaultPath = join(WHONET_DIR, filename);
   if (existsSync(defaultPath)) {
     currentDbFullPath = defaultPath;
+    sessionBackedUpDbs.delete(currentDbFullPath);
     watchActiveDb();
     return;
   }
   const rootPath = join(WHONET_ROOT, filename);
   if (existsSync(rootPath)) {
     currentDbFullPath = rootPath;
+    sessionBackedUpDbs.delete(currentDbFullPath);
     watchActiveDb();
     return;
   }
@@ -301,11 +304,13 @@ function setTargetDb(filename, customPath = null) {
   for (const cand of sampleCandidates) {
     if (existsSync(cand)) {
       currentDbFullPath = cand;
+      sessionBackedUpDbs.delete(currentDbFullPath);
       watchActiveDb();
       return;
     }
   }
   currentDbFullPath = defaultPath;
+  sessionBackedUpDbs.delete(currentDbFullPath);
   watchActiveDb();
 }
 
@@ -359,10 +364,15 @@ function withDb(callback) {
   }
 }
 
+function formatCompactTimestamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
 function getBackupDir() {
   const candidates = [];
   if (currentDbFullPath) {
-    candidates.push(join(dirname(currentDbFullPath), "backups"));
+    candidates.push(dirname(currentDbFullPath));
   }
   candidates.push(join(tmpdir(), "whonet-backups"));
   for (const dir of candidates) {
@@ -392,10 +402,20 @@ function validateSqliteReadOnly(filePath) {
   }
 }
 
-async function createSafeBackupFile(sourcePath, prefix = "backup") {
+const sessionBackedUpDbs = new Set();
+
+async function ensureSessionOriginalBackup() {
+  if (!currentDbFullPath || !existsSync(currentDbFullPath)) return null;
+  if (sessionBackedUpDbs.has(currentDbFullPath)) return null;
+  const result = await createSafeBackupFile(currentDbFullPath, "original");
+  sessionBackedUpDbs.add(currentDbFullPath);
+  return result;
+}
+
+async function createSafeBackupFile(sourcePath, prefix = "original") {
   const backupDir = getBackupDir();
   const baseName = basename(sourcePath || "whonet.sqlite").replace(/\.sqlite3?$/i, "");
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const stamp = formatCompactTimestamp();
   const destName = `${baseName}_${prefix}_${stamp}.sqlite`;
   const destPath = join(backupDir, destName);
 
@@ -762,6 +782,7 @@ async function handleApi(req, res) {
       dbWatcher = null;
     }
     clearTimeout(dbDebounceTimer);
+    if (currentDbFullPath) sessionBackedUpDbs.delete(currentDbFullPath);
     currentDbFile = null;
     currentDbFullPath = null;
     return sendJson(res, { ok: true });
@@ -1213,6 +1234,11 @@ async function handleApi(req, res) {
     const body = await readBody(req);
     const { operation, dryRun = false } = JSON.parse(body);
 
+    let sessionBackup = null;
+    if (!dryRun) {
+      sessionBackup = await ensureSessionOriginalBackup();
+    }
+
     withDb((db) => {
       const existingCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
       const upperMap = new Map(existingCols.map((c) => [c.toUpperCase(), c]));
@@ -1320,6 +1346,8 @@ async function handleApi(req, res) {
         description,
         changes: result.changes,
         auditRecords: diffs,
+        backupFilename: sessionBackup?.filename || null,
+        backupQuickCheck: sessionBackup?.quickCheck || null,
       });
     });
     return;
@@ -1339,6 +1367,11 @@ async function handleApi(req, res) {
       return sendJson(res, { error: "Only a single SQL statement is allowed per execution" }, 400);
     if (info.isRestricted)
       return sendJson(res, { error: "ATTACH and DETACH statements are not allowed" }, 400);
+
+    let sessionBackup = null;
+    if (!info.isReadOnly) {
+      sessionBackup = await ensureSessionOriginalBackup();
+    }
 
     withDb((db) => {
       const stmt = db.prepare(sql);
@@ -1363,7 +1396,12 @@ async function handleApi(req, res) {
       } else {
         lastSelfWriteTime = Date.now();
         const result = stmt.run();
-        sendJson(res, { type: "update", changes: result.changes });
+        sendJson(res, {
+          type: "update",
+          changes: result.changes,
+          backupFilename: sessionBackup?.filename || null,
+          backupQuickCheck: sessionBackup?.quickCheck || null,
+        });
       }
     });
     return;
@@ -1374,6 +1412,11 @@ async function handleApi(req, res) {
       return sendJson(res, { error: "No database open" }, 400);
     const body = await readBody(req);
     const { spec_num, patient_id, mode, compositeFields, dryRun = false } = JSON.parse(body);
+
+    let sessionBackup = null;
+    if (!dryRun) {
+      sessionBackup = await ensureSessionOriginalBackup();
+    }
 
     withDb((db) => {
       const cols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
@@ -1433,7 +1476,13 @@ async function handleApi(req, res) {
         oldValue: `${r.PATIENT_ID || ""}|${r.SPEC_NUM || ""}|${r.SPEC_DATE || ""}|${r.ORGANISM || ""}|${r.SPEC_TYPE || ""}`,
         newValue: `(DELETED; kept #${r.keep_row_idx})`,
       }));
-      sendJson(res, { ok: true, changes: result.changes, deletedRecords });
+      sendJson(res, {
+        ok: true,
+        changes: result.changes,
+        deletedRecords,
+        backupFilename: sessionBackup?.filename || null,
+        backupQuickCheck: sessionBackup?.quickCheck || null,
+      });
     });
     return;
   }
@@ -1447,6 +1496,7 @@ async function handleApi(req, res) {
     const numIdx = parseInt(row_idx, 10);
     if (isNaN(numIdx))
       return sendJson(res, { error: "Invalid row_idx" }, 400);
+    const sessionBackup = await ensureSessionOriginalBackup();
     lastSelfWriteTime = Date.now();
     withDb((db) => {
       const prev = db.prepare("SELECT * FROM Isolates WHERE ROW_IDX = ?").get(numIdx);
@@ -1459,7 +1509,13 @@ async function handleApi(req, res) {
             newValue: "(DELETED)",
           }]
         : [];
-      sendJson(res, { ok: true, changes: result.changes, auditRecords });
+      sendJson(res, {
+        ok: true,
+        changes: result.changes,
+        auditRecords,
+        backupFilename: sessionBackup?.filename || null,
+        backupQuickCheck: sessionBackup?.quickCheck || null,
+      });
     });
     return;
   }
@@ -1475,6 +1531,7 @@ async function handleApi(req, res) {
     const numIndices = row_indices.map(n => parseInt(n, 10)).filter(n => !isNaN(n));
     if (!numIndices.length)
       return sendJson(res, { ok: true, changes: 0, auditRecords: [] });
+    const sessionBackup = await ensureSessionOriginalBackup();
     lastSelfWriteTime = Date.now();
     withDb((db) => {
       const placeholders = numIndices.map(() => "?").join(",");
@@ -1486,7 +1543,13 @@ async function handleApi(req, res) {
         oldValue: `${r.PATIENT_ID || ""}|${r.SPEC_NUM || ""}|${r.SPEC_DATE || ""}|${r.ORGANISM || ""}`,
         newValue: "(DELETED)",
       }));
-      sendJson(res, { ok: true, changes: result.changes, auditRecords });
+      sendJson(res, {
+        ok: true,
+        changes: result.changes,
+        auditRecords,
+        backupFilename: sessionBackup?.filename || null,
+        backupQuickCheck: sessionBackup?.quickCheck || null,
+      });
     });
     return;
   }
@@ -1496,6 +1559,7 @@ async function handleApi(req, res) {
       return sendJson(res, { error: "No database open" }, 400);
     const body = await readBody(req);
     const { row_idx, field, value } = JSON.parse(body);
+    const sessionBackup = await ensureSessionOriginalBackup();
     withDb((db) => {
       const tableCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
       const q = buildUpdateFieldQuery({ tableCols, rowIdx: row_idx, field, value });
@@ -1506,7 +1570,13 @@ async function handleApi(req, res) {
       const auditRecords = prev
         ? [{ rowIdx: parseRowIdx(row_idx), field, oldValue: prev[field] ?? "", newValue: value ?? "" }]
         : [];
-      sendJson(res, { ok: true, changes: result.changes, auditRecords });
+      sendJson(res, {
+        ok: true,
+        changes: result.changes,
+        auditRecords,
+        backupFilename: sessionBackup?.filename || null,
+        backupQuickCheck: sessionBackup?.quickCheck || null,
+      });
     });
     return;
   }
@@ -1517,6 +1587,7 @@ async function handleApi(req, res) {
       return sendJson(res, { error: "No database open" }, 400);
     const body = await readBody(req);
     const { row_idx, fields } = JSON.parse(body);
+    const sessionBackup = await ensureSessionOriginalBackup();
     withDb((db) => {
       const tableCols = db.prepare("PRAGMA table_info(Isolates)").all().map((c) => c.name);
       const q = buildUpdateRowQuery({ tableCols, rowIdx: row_idx, fields });
@@ -1534,7 +1605,13 @@ async function handleApi(req, res) {
           }
         }
       }
-      sendJson(res, { ok: true, changes: result.changes, auditRecords });
+      sendJson(res, {
+        ok: true,
+        changes: result.changes,
+        auditRecords,
+        backupFilename: sessionBackup?.filename || null,
+        backupQuickCheck: sessionBackup?.quickCheck || null,
+      });
     });
     return;
   }
